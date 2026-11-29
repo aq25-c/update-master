@@ -223,22 +223,6 @@ function renderSidebar() {
   $("#nav-home")?.classList.toggle("on", state.view === "home");
   $("#nav-software")?.classList.toggle("on", state.view === "software");
   $("#nav-storage")?.classList.toggle("on", state.view === "storage");
-  const list = $("#soft-list");
-  list.innerHTML = "";
-  if (!state.software.length) {
-    list.innerHTML = `<div style="padding:14px 10px; color:var(--text-3); font-size:12px;">还没有软件</div>`;
-    return;
-  }
-  for (const soft of state.software) {
-    const item = document.createElement("div");
-    item.className = "store-item" + (soft.id === state.currentSoftId ? " on" : "");
-    item.innerHTML = `
-      <span class="ico">${ICONS.box}</span>
-      <span class="name">${esc(soft.name)}</span>
-      <span class="badge">${esc(soft.latestVersion || "-")}</span>`;
-    item.onclick = () => selectSoft(soft.id);
-    list.appendChild(item);
-  }
 }
 
 function currentSoft() {
@@ -290,23 +274,48 @@ function updateQuotaChip() {
   $("#quota-chip").innerHTML = `<span class="dot"></span> ${percent}% · ${fmtBytes(q.usedBytes)} / ${fmtBytes(q.quotaBytes)}`;
 }
 
-function renderEmptyContent() {
-  $("#page-title").textContent = "我的软件";
-  $("#quota-chip").innerHTML = `<span class="dot"></span> 还没有软件`;
+function renderSoftwareList() {
+  $("#page-title").textContent = "软件管理";
+  $("#quota-chip").innerHTML = `<span class="dot"></span> 共 ${state.software.length} 个软件`;
+  if (!state.software.length) {
+    $("#content").innerHTML = `
+      <div class="card empty-card"><div class="empty">
+        <div class="ico-big">${ICONS.box}</div>
+        <p>还没有软件<br><span style="font-size:12px">新建一个软件，选一个库，再从 1.0.0 开始发版本</span></p>
+        <button class="btn btn-primary" id="empty-new-soft">新建第一个软件</button>
+      </div></div>`;
+    $("#empty-new-soft").onclick = openSoftModal;
+    return;
+  }
+
   $("#content").innerHTML = `
-    <div class="card empty-card"><div class="empty">
-      <div class="ico-big">${ICONS.box}</div>
-      <p>还没有软件<br><span style="font-size:12px">新建一个软件，选一个库，再从 1.0.0 开始发版本</span></p>
-      <button class="btn btn-primary" id="empty-new-soft">新建第一个软件</button>
-    </div></div>`;
-  $("#empty-new-soft").onclick = openSoftModal;
+    <div class="card">
+      <div class="card-head">
+        <div><div class="title">我的软件</div><div class="meta">点一行查看版本和文件</div></div>
+        <div class="actions"><button class="btn btn-sm btn-primary" id="list-new-soft">＋ 新建软件</button></div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>软件</th><th>存放的库</th><th>最高版本</th><th>版本数</th><th>程序标识</th></tr></thead>
+        <tbody>${state.software.map((x) => `<tr data-open="${esc(x.id)}" style="cursor:pointer">
+          <td>${esc(x.name)}${x.storageRevoked ? ' <span class="badge" style="color:var(--danger)">库不可用</span>' : ""}</td>
+          <td>${esc(x.storageName || "-")}</td>
+          <td class="mono">${esc(x.latestVersion || "-")}</td>
+          <td class="mono">${x.versions}</td>
+          <td><span class="code-chip">${esc(x.app_key)}</span></td>
+        </tr>`).join("")}</tbody>
+      </table></div>
+    </div>`;
+  $("#list-new-soft").onclick = openSoftModal;
+  $$("#content [data-open]").forEach((tr) => {
+    tr.onclick = () => selectSoft(tr.dataset.open);
+  });
 }
 
 function renderContent() {
   if (state.view === "home") { renderHome(); return; }
   if (state.view === "storage") { renderStoragePage(); return; }
   const soft = currentSoft();
-  if (!soft) { renderEmptyContent(); return; }
+  if (!soft) { renderSoftwareList(); return; }
   const detail = state.detail;
   const versions = (detail?.versions || []).slice().sort((a, b) => compareVersionLocal(b.version, a.version));
   const q = state.quota;
@@ -328,6 +337,7 @@ function renderContent() {
           ${detail?.software?.storageRevoked ? `<div class="banner warn">当前库已不可用，客户端仍能下载旧版本；要发新版本请点「新建版本」选择新的库并重新上传。</div>` : ""}
         </div>
         <div class="actions">
+          <button class="btn btn-sm btn-ghost" id="btn-back-soft">← 软件列表</button>
           <button class="btn btn-sm btn-primary" id="btn-new-version">＋ 新建版本</button>
           <button class="btn btn-sm btn-danger" id="btn-delete-soft">删除软件</button>
         </div>
@@ -370,6 +380,7 @@ function renderContent() {
     </div>`;
 
   $("#appkey-chip").onclick = () => copyText(soft.app_key, "程序标识已复制");
+  $("#btn-back-soft").onclick = () => { state.currentSoftId = null; renderContent(); };
   $("#btn-new-version").onclick = openVersionModal;
   $("#btn-delete-soft").onclick = deleteSoftware;
   if ($("#btn-del-version")) $("#btn-del-version").onclick = deleteVersion;
@@ -770,8 +781,7 @@ async function deleteSoftware() {
     state.currentSoftId = null;
     await refreshSoftwareList();
     renderSidebar();
-    if (state.software.length) await selectSoft(state.software[0].id);
-    else renderEmptyContent();
+    renderContent();
   } catch (err) { toast(err.message, "err"); }
 }
 
@@ -1312,14 +1322,13 @@ function bind() {
   $("#tab-login").onclick = () => setAuthMode("login");
   $("#tab-register").onclick = () => setAuthMode("register");
   $("#auth-form").onsubmit = submitAuth;
-  $("#btn-new-soft").onclick = openSoftModal;
   $("#soft-form").onsubmit = submitSoft;
   $("#version-form").onsubmit = submitVersion;
   $("#libs-add").onclick = () => { closeOverlay("#libs-modal"); openStoreModal(); };
   $("#store-form").onsubmit = submitStore;
   $("#menu-libs").onclick = () => { $("#user-menu").classList.add("hidden"); state.view = "storage"; renderSidebar(); renderContent(); };
   $("#nav-home").onclick = () => { state.view = "home"; renderSidebar(); renderContent(); };
-  $("#nav-software").onclick = () => { state.view = "software"; renderSidebar(); renderContent(); };
+  $("#nav-software").onclick = () => { state.view = "software"; state.currentSoftId = null; renderSidebar(); renderContent(); };
   $("#nav-storage").onclick = () => { state.view = "storage"; renderSidebar(); renderContent(); };
   $("#menu-users").onclick = openUsers;
   $("#menu-quotas").onclick = openQuotas;

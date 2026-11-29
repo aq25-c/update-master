@@ -33,7 +33,7 @@ import { registerPublicRoutes } from "./routes/public.ts";
 import { registerSoftwareRoutes } from "./routes/software.ts";
 import { registerStatsRoutes } from "./routes/stats.ts";
 
-export const SERVER_VERSION = "0.9.0";
+export const SERVER_VERSION = "0.10.0";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -106,6 +106,13 @@ function errorReply(err: unknown): Reply {
       kind: "json",
       status: err.status,
       body: { ok: false, error: { code: err.code, message: err.message } },
+    };
+  }
+  if (err instanceof Error && err.name === "S3Error") {
+    return {
+      kind: "json",
+      status: 502,
+      body: { ok: false, error: { code: "STORAGE_ERROR", message: `存储不可用：${err.message}` } },
     };
   }
   const message = err instanceof Error ? err.message : String(err);

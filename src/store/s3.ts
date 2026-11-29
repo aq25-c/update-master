@@ -19,6 +19,7 @@ export class S3Error extends Error {
   code: string;
   constructor(status: number, code: string, message: string) {
     super(message);
+    this.name = "S3Error";
     this.status = status;
     this.code = code;
   }
