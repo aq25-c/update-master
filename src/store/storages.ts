@@ -68,11 +68,14 @@ export function listStorages(userId: number): Array<StorageRow & { usedBytes: nu
     )
     .all(userId) as StorageRow[];
   return rows.map((row) => {
-    const quotaBytes = quotaFor(row.id, userId);
     const used = db
       .prepare("SELECT used_bytes FROM usage WHERE storage_id = ? AND user_id = ?")
       .get(row.id, userId) as { used_bytes: number } | undefined;
-    return { ...row, quotaBytes, usedBytes: Number(used?.used_bytes ?? 0) };
+    return {
+      ...row,
+      quotaBytes: row.is_public === 1 ? quotaFor(row.id, userId) : 0,
+      usedBytes: Number(used?.used_bytes ?? 0),
+    };
   });
 }
 
@@ -263,7 +266,8 @@ export function s3For(row: StorageRow): S3Client {
 }
 
 export function storageView(row: StorageRow, userId: number) {
-  const quotaBytes = quotaFor(row.id, userId);
+  const isPublic = row.is_public === 1;
+  const quotaBytes = isPublic ? quotaFor(row.id, userId) : 0;
   const used = db
     .prepare("SELECT used_bytes FROM usage WHERE storage_id = ? AND user_id = ?")
     .get(row.id, userId) as { used_bytes: number } | undefined;
@@ -288,6 +292,7 @@ export function storageView(row: StorageRow, userId: number) {
       quotaBytes,
       usedBytes,
       percent: quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0,
+      unlimited: !isPublic,
     },
   };
 }

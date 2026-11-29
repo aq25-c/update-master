@@ -38,7 +38,7 @@ describe("库管理", () => {
     assert.equal(storage.name, "测试库");
     assert.equal(storage.secretKey, "****");
     assert.equal(storage.isPublic, false);
-    assert.equal(storage.quota.quotaBytes > 0, true);
+    assert.equal(storage.quota.unlimited, true, "私有库不限配额");
     assert.ok(!JSON.stringify(res.json).includes("SECRETKEY"), "响应里不能出现明文密钥");
 
     const list = await client.get("/api/storages");

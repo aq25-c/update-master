@@ -30,8 +30,9 @@ import { registerAuthRoutes } from "./routes/auth.ts";
 import { registerStorageRoutes } from "./routes/storages.ts";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
+import { registerUpdateRoutes } from "./routes/updates.ts";
 
-export const SERVER_VERSION = "0.2.0";
+export const SERVER_VERSION = "0.3.0";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -51,6 +52,7 @@ function buildRoutes(): Route[] {
   registerStorageRoutes(routes);
   registerAdminRoutes(routes);
   registerPublicRoutes(routes);
+  registerUpdateRoutes(routes);
   routes.push({
     method: "GET",
     pattern: "/healthz",

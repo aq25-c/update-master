@@ -34,16 +34,44 @@ GET /api/v1/update/lib-4f1971-S1001
 - 老客户端兼容：`GET /api/v1/config/{appKey}` 返回原配置结构，`downloadUrl` 同样换成预签名
 - 无需登录，按 IP 限流 120 次/分钟
 
-## 现在能做什么（P1）
+## 上传（浏览器直传，桶保持私有）
+
+1. 前端算 MD5（纯 JS，不依赖 https）→ `POST .../files/init` 申请预签名 PUT
+2. 服务端校验配额并**预占**，返回一次性上传地址
+3. 浏览器 `PUT` 直传到存储（最多 5 个文件并发，带进度）
+4. `POST .../files/complete`，服务端 `HEAD` 校验大小后记账、写配置
+
+存储名规则：`时间戳_5位随机_MD5`，**不带后缀**；原始文件名单独保存。
+
+桶必须配置 CORS，否则浏览器直传会被拦。阿里云 OSS 示例：
+
+```xml
+<CORSConfiguration>
+  <CORSRule>
+    <AllowedOrigin>https://update.example.com</AllowedOrigin>
+    <AllowedMethod>PUT</AllowedMethod>
+    <AllowedMethod>GET</AllowedMethod>
+    <AllowedMethod>HEAD</AllowedMethod>
+    <AllowedHeader>*</AllowedHeader>
+    <ExposeHeader>ETag</ExposeHeader>
+    <MaxAgeSeconds>3600</MaxAgeSeconds>
+  </CORSRule>
+</CORSConfiguration>
+```
+
+MinIO / 自建 S3 同理，允许来源填后台域名即可。
+
+## 现在能做什么（P1 + P2）
 
 - 开放注册、登录、Cookie 会话、管理员引导
 - 库管理：新建 / 编辑 / 删除自己的 S3 库，测试连接，设为默认
 - 公共库：管理员创建，所有人可用，按人分配配额（默认 1GB）
 - 密钥加密：SecretKey 用 AES-256-GCM 存储，接口只回掩码
-- 读取库里的 `software-list.json`，展示软件列表
-- 审计：注册、登录、建库、改库、删库、封禁
+- 发布：新建程序、改版本/日志、上传（拖拽 / 多选 / 文件夹）、文件启停、自解压标记、删除
+- 配额：上传预占 → 完成记账 → 删除回退 → 一键对账；私有库不限
+- 审计：注册、登录、建库、改库、删库、发布、上传、删除、封禁
 
-后续阶段：上传（分片 + 配额预占）、发布管理、客户端单接口、界面全量重构。
+后续阶段：管理员配额分配界面、审计页、大文件分片与断点续传。
 
 ## 快速开始
 
@@ -99,6 +127,12 @@ docker compose up -d
 | POST | `/api/storages/:id/test` | 测试连接 |
 | POST | `/api/storages/:id/default` | 设为默认库 |
 | GET | `/api/storages/:id/software` | 读软件列表 |
+| POST | `/api/storages/:id/software` | 新建程序 |
+| GET/PATCH/DELETE | `/api/storages/:id/software/:softId` | 配置 / 改版本日志 / 删程序 |
+| POST | `.../software/:softId/files/init` | 申请预签名上传（配额预占） |
+| POST | `.../software/:softId/files/complete` | 上传完成，记账并写配置 |
+| PATCH/DELETE | `.../software/:softId/files/:index` | 启停 / 自解压 / 删文件 |
+| POST | `/api/storages/:id/reconcile` | 对账 |
 | GET | `/api/admin/users` | 用户列表（管理员） |
 | PATCH | `/api/admin/users/:id` | 停用 / 恢复（管理员） |
 | GET | `/api/admin/audit` | 审计日志（管理员） |

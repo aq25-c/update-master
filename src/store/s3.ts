@@ -202,8 +202,23 @@ export class S3Client {
   }
 
   async list(prefix = "", maxKeys = 1000): Promise<Array<{ key: string; size: number; lastModified: string }>> {
+    const page = await this.listPage(prefix, { maxKeys });
+    return page.items;
+  }
+
+  /** 分页列出，返回下一页 token（用于删整个目录） */
+  async listPage(
+    prefix = "",
+    opts: { maxKeys?: number; token?: string } = {},
+  ): Promise<{ items: Array<{ key: string; size: number; lastModified: string }>; nextToken: string | null }> {
     const p = this.cfg.prefix ? this.fullKey(prefix) : prefix;
-    const res = await this.request("GET", "", { query: { "list-type": "2", prefix: p, "max-keys": String(maxKeys) } });
+    const query: Record<string, string> = {
+      "list-type": "2",
+      prefix: p,
+      "max-keys": String(opts.maxKeys ?? 1000),
+    };
+    if (opts.token) query["continuation-token"] = opts.token;
+    const res = await this.request("GET", "", { query });
     if (!res.ok) await this.fail(res);
     const xml = await res.text();
     const out: Array<{ key: string; size: number; lastModified: string }> = [];
@@ -216,7 +231,9 @@ export class S3Client {
       const lastModified = /<LastModified>([^<]+)<\/LastModified>/.exec(block)?.[1] ?? "";
       if (key) out.push({ key: decodeXml(key), size, lastModified });
     }
-    return out;
+    const truncated = /<IsTruncated>true<\/IsTruncated>/.test(xml);
+    const nextToken = truncated ? decodeXml(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1] ?? "") : null;
+    return { items: out, nextToken: nextToken || null };
   }
 
   async getText(key: string): Promise<string | null> {
@@ -245,12 +262,22 @@ export class S3Client {
 
   /** 预签名 GET，返回完整 URL */
   presignGet(key: string, expiresSec = 7200): string {
+    return this.presign("GET", key, expiresSec);
+  }
+
+  /** 预签名 PUT（浏览器直传，桶保持私有） */
+  presignPut(key: string, expiresSec = 3600): string {
+    return this.presign("PUT", key, expiresSec);
+  }
+
+  private presign(method: string, key: string, expiresSec: number, extra: Record<string, string> = {}): string {
     const fullKey = this.fullKey(key);
     const { protocol, host, path } = this.target(fullKey);
     const now = new Date();
     const { date, stamp } = amzDate(now);
     const scope = `${date}/${this.cfg.region}/s3/aws4_request`;
     const query: Record<string, string> = {
+      ...extra,
       "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
       "X-Amz-Credential": `${this.cfg.accessKey}/${scope}`,
       "X-Amz-Date": stamp,
@@ -261,7 +288,7 @@ export class S3Client {
       .sort()
       .map((k) => `${rfc3986(k)}=${rfc3986(query[k])}`)
       .join("&");
-    const canonicalRequest = ["GET", path || "/", canonicalQuery, `host:${host}\n`, "host", "UNSIGNED-PAYLOAD"].join("\n");
+    const canonicalRequest = [method, path || "/", canonicalQuery, `host:${host}\n`, "host", "UNSIGNED-PAYLOAD"].join("\n");
     const stringToSign = ["AWS4-HMAC-SHA256", stamp, scope, sha256hex(canonicalRequest)].join("\n");
     const kDate = hmac(`AWS4${this.cfg.secretKey}`, date);
     const kRegion = hmac(kDate, this.cfg.region);

@@ -11,6 +11,14 @@ import { config } from "../config.ts";
 import { getStorageBySlug, s3For } from "../store/storages.ts";
 import type { StorageRow } from "../store/storages.ts";
 
+/** 发布端写完立刻让缓存失效，客户端马上能看到新版本 */
+export function invalidateSoftwareCache(storageId: number): void {
+  listCache.delete(storageId);
+  for (const key of configCache.keys()) {
+    if (key.startsWith(`${storageId}:`)) configCache.delete(key);
+  }
+}
+
 export const APP_KEY_HINT = "程序标识格式：库标识-软件ID，例如 lib-a3f9k2-S1001";
 
 type SoftwareEntry = {

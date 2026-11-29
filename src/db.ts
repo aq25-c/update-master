@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const db = new DatabaseSync(config.dbFile);
 
@@ -122,6 +122,7 @@ export function migrate(): number {
   if (from < SCHEMA_VERSION) {
     db.exec(SCHEMA);
     ensureSlugColumn();
+    ensureSoftwareOwnerColumn();
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
   return from;
@@ -137,6 +138,14 @@ function ensureSlugColumn(): void {
     "UPDATE storages SET slug = 'lib-' || lower(hex(randomblob(3))) WHERE slug IS NULL OR slug = ''",
   );
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_storages_slug ON storages(slug)");
+}
+
+/** v3：软件归属，公共库按人隔离 */
+function ensureSoftwareOwnerColumn(): void {
+  const cols = db.prepare("PRAGMA table_info(software_index)").all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "owner_id")) {
+    db.exec("ALTER TABLE software_index ADD COLUMN owner_id INTEGER");
+  }
 }
 
 export function nowIso(): string {

@@ -129,6 +129,9 @@
         <label style="display:flex; gap:8px; align-items:center; font-size:13px; color:var(--text-2)">
           <input type="checkbox" name="forcePathStyle" checked> 使用 Path-Style（MinIO、自建 S3 一般要开）
         </label>
+        <label id="store-public-row" style="display:none; gap:8px; align-items:center; font-size:13px; color:var(--text-2); margin-top:8px">
+          <input type="checkbox" name="isPublic"> 设为公共库（所有注册用户可用，按配额分配）
+        </label>
         <div id="store-error" class="hint" style="color:var(--danger); display:none;"></div>
       </div>
       <footer>
@@ -157,6 +160,78 @@
     <header><h3>用户管理</h3><button class="x" data-close>✕</button></header>
     <div class="body" id="users-body"></div>
     <footer><button class="btn btn-ghost" data-close>关闭</button></footer>
+  </div>
+</div>
+
+<!-- 新建程序 -->
+<div class="overlay" id="soft-modal">
+  <div class="modal">
+    <header><h3>发布新程序</h3><button class="x" data-close>✕</button></header>
+    <form id="soft-form">
+      <div class="body">
+        <div class="row2">
+          <div class="field"><label>程序名称</label><input name="name" required maxlength="60" placeholder="例如：H8海报大师"></div>
+          <div class="field"><label>版本号</label><input name="version" required maxlength="40" placeholder="例如：3.2.1"></div>
+        </div>
+        <div class="field"><label>描述（可选）</label><textarea name="desc" rows="2" maxlength="500"></textarea></div>
+        <div class="field"><label>初始更新日志（可选）</label><textarea name="log" rows="3" maxlength="5000"></textarea></div>
+        <div id="soft-error" class="hint" style="color:var(--danger); display:none;"></div>
+      </div>
+      <footer>
+        <button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="submit" class="btn btn-primary" id="soft-save">创建</button>
+      </footer>
+    </form>
+  </div>
+</div>
+
+<!-- 发布面板 -->
+<div class="overlay" id="publish-modal">
+  <div class="modal wide" style="max-width:980px; height:min(88vh,860px)">
+    <header>
+      <h3 id="pub-title">发布管理</h3>
+      <span class="badge" id="pub-appkey" style="margin-left:10px; cursor:pointer" title="点击复制"></span>
+      <button class="x" data-close>✕</button>
+    </header>
+    <div class="body" style="display:flex; flex-direction:column; gap:14px; min-height:0">
+      <div class="row2">
+        <div class="field" style="margin:0">
+          <label>版本号</label>
+          <div style="display:flex; gap:8px">
+            <input id="pub-version" maxlength="40">
+            <button class="btn btn-sm" id="pub-save-version">保存</button>
+          </div>
+        </div>
+        <div class="field" style="margin:0">
+          <label>更新日志</label>
+          <div style="display:flex; gap:8px">
+            <input id="pub-log" maxlength="2000" placeholder="这一版改了什么">
+            <button class="btn btn-sm" id="pub-save-log">保存</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dropzone" id="pub-drop">
+        <div><b>拖文件到这里上传</b></div>
+        <div class="hint">或 <button class="btn btn-sm" id="pub-pick-file" type="button">选择文件</button>
+          <button class="btn btn-sm" id="pub-pick-folder" type="button">上传文件夹</button></div>
+        <div class="hint" id="pub-quota-hint"></div>
+        <input type="file" id="pub-file-input" multiple hidden>
+        <input type="file" id="pub-folder-input" webkitdirectory directory multiple hidden>
+      </div>
+
+      <div id="pub-queue" class="queue hidden"></div>
+
+      <div style="flex:1; min-height:0; display:flex; flex-direction:column">
+        <div style="display:flex; align-items:center; gap:10px; margin-bottom:6px">
+          <b style="font-size:13px">文件列表</b>
+          <span class="hint" id="pub-file-count"></span>
+          <span class="spacer" style="flex:1"></span>
+          <button class="btn btn-sm btn-danger" id="pub-delete-soft">删除程序</button>
+        </div>
+        <div class="pub-table-wrap" id="pub-files"></div>
+      </div>
+    </div>
   </div>
 </div>
 

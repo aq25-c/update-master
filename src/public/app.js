@@ -203,6 +203,7 @@ async function boot() {
     state.user = data.user;
     state.storages = data.storages || [];
     state.maxFileBytes = data.maxFileBytes || state.maxFileBytes;
+    window.__umMaxFileBytes = state.maxFileBytes;
     state.currentId = data.defaultStorageId || (state.storages[0]?.id ?? null);
     enterApp();
   } catch {
@@ -295,12 +296,14 @@ function renderContent() {
     <div class="card" style="margin-top:16px">
       <div class="card-head">
         <div><div class="title" style="font-size:15px">软件列表</div><div class="meta">读取该库下的 software-list.json</div></div>
-        <div class="actions"><button class="btn btn-sm" id="btn-reload">刷新</button></div>
+        <div class="actions"><button class="btn btn-sm" id="btn-new-soft">＋ 新建程序</button><button class="btn btn-sm" id="btn-reload">刷新</button></div>
       </div>
       <div id="software-body">${renderSkeleton()}</div>
     </div>`;
 
   $("#btn-test").onclick = (e) => testStorage(store, e.currentTarget);
+  const newSoftBtn = $("#btn-new-soft");
+  if (newSoftBtn) newSoftBtn.onclick = () => openSoftModal();
   $("#btn-default").onclick = () => setDefault(store.id);
   $("#btn-reload").onclick = () => loadSoftware(store.id);
   if (!store.isPublic) {
@@ -339,13 +342,19 @@ async function loadSoftware(storageId) {
               <td>${esc(s.name)}</td>
               <td class="mono">${esc(s.version || "-")}</td>
               <td><span class="sub">${esc(s.configUrl || "-")}</span></td>
-              <td><button class="btn btn-sm" data-copy="${esc(appKey)}">复制标识</button></td>
+              <td style="white-space:nowrap">
+                <button class="btn btn-sm btn-primary" data-pub="${esc(s.id)}">发布</button>
+                <button class="btn btn-sm" data-copy="${esc(appKey)}">复制标识</button>
+              </td>
             </tr>`;
           })
           .join("")}</tbody>
       </table></div>`;
     box.querySelectorAll("[data-copy]").forEach((btn) => {
       btn.onclick = () => copyText(btn.dataset.copy, "程序标识已复制");
+    });
+    box.querySelectorAll("[data-pub]").forEach((btn) => {
+      btn.onclick = () => openPublish(btn.dataset.pub);
     });
   } catch (err) {
     box.innerHTML = `<div class="empty"><div class="ico-big">${ICONS.alert}</div><p>${esc(err.message)}</p><button class="btn btn-sm" onclick="loadSoftware(${storageId})">重试</button></div>`;
@@ -384,6 +393,8 @@ function openStoreModal(store = null) {
   const form = $("#store-form");
   form.reset();
   $("#store-error").style.display = "none";
+  const publicRow = $("#store-public-row");
+  publicRow.style.display = !store && state.user?.role === "owner" ? "flex" : "none";
   if (store) {
     form.name.value = store.name;
     form.endpoint.value = store.endpoint;
@@ -421,6 +432,7 @@ async function submitStore(event) {
     forcePathStyle: form.forcePathStyle.checked,
   };
   if (!payload.secretKey) delete payload.secretKey;
+  if (!state.editing && state.user?.role === "owner") payload.isPublic = form.isPublic.checked;
   btn.disabled = true;
   btn.textContent = "保存中…";
   errBox.style.display = "none";
@@ -502,12 +514,398 @@ async function openUsers() {
   }
 }
 
+/* ---------------- 发布：MD5 / 上传 / 文件管理 ---------------- */
+const MD5_S = [
+  7,12,17,22, 7,12,17,22, 7,12,17,22, 7,12,17,22,
+  5,9,14,20, 5,9,14,20, 5,9,14,20, 5,9,14,20,
+  4,11,16,23, 4,11,16,23, 4,11,16,23, 4,11,16,23,
+  6,10,15,21, 6,10,15,21, 6,10,15,21, 6,10,15,21,
+];
+const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0);
+
+/** 纯 JS MD5（浏览器无 crypto.subtle 的 MD5，http 局域网也不能用 subtle） */
+function md5Hex(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const len = bytes.length;
+  const bitLen = len * 8;
+  const padded = (((len + 9) + 63) >> 6) << 6;
+  const buf = new Uint8Array(padded);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(padded - 8, bitLen >>> 0, true);
+  dv.setUint32(padded - 4, Math.floor(bitLen / 4294967296) >>> 0, true);
+
+  let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+  const M = new Array(16);
+  for (let off = 0; off < padded; off += 64) {
+    for (let i = 0; i < 16; i++) M[i] = dv.getUint32(off + i * 4, true);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) { F = (B & C) | (~B & D); g = i; }
+      else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
+      else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
+      else { F = C ^ (B | ~D); g = (7 * i) % 16; }
+      F = (F + A + MD5_K[i] + M[g]) >>> 0;
+      A = D; D = C; C = B;
+      const s = MD5_S[i];
+      B = (B + ((F << s) | (F >>> (32 - s)))) >>> 0;
+    }
+    a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+  }
+  return [a0, b0, c0, d0]
+    .map((v) => [0, 1, 2, 3].map((i) => ((v >>> (i * 8)) & 0xff).toString(16).padStart(2, "0")).join(""))
+    .join("");
+}
+
+const publish = { storageId: null, softId: null, appKey: "", config: null, software: null, quota: null };
+
+function fmtBytesShort(n) { return fmtBytes(n); }
+
+async function openPublish(softId) {
+  const store = currentStore();
+  if (!store) return;
+  publish.storageId = store.id;
+  publish.softId = softId;
+  publish.appKey = `${store.slug}-${softId}`;
+  $("#pub-title").textContent = "发布管理";
+  $("#pub-appkey").textContent = publish.appKey;
+  $("#pub-appkey").onclick = () => copyText(publish.appKey, "程序标识已复制");
+  $("#pub-files").innerHTML = renderSkeleton();
+  openOverlay("#publish-modal");
+  await loadPublish();
+}
+
+async function loadPublish() {
+  try {
+    const data = await api(`/api/storages/${publish.storageId}/software/${publish.softId}/config`);
+    publish.config = data.config;
+    publish.software = data.software;
+    publish.quota = data.quota;
+    $("#pub-title").textContent = data.software.name;
+    $("#pub-version").value = data.software.version || "";
+    $("#pub-log").value = data.config.log || "";
+    $("#pub-quota-hint").textContent = data.quota
+      ? `公共库：已用 ${fmtBytes(data.quota.usedBytes)} / ${fmtBytes(data.quota.quotaBytes)}，剩余 ${fmtBytes(data.quota.remainingBytes)}`
+      : "私有库：不限容量";
+    renderPublishFiles();
+  } catch (err) {
+    $("#pub-files").innerHTML = `<div class="empty"><div class="ico-big">${ICONS.alert}</div><p>${esc(err.message)}</p></div>`;
+  }
+}
+
+function renderPublishFiles() {
+  const box = $("#pub-files");
+  const files = publish.config?.files || [];
+  $("#pub-file-count").textContent = `共 ${files.length} 个`;
+  if (!files.length) {
+    box.innerHTML = `<div class="empty"><div class="ico-big">${ICONS.box}</div><p>还没有文件，拖进来就能上传</p></div>`;
+    return;
+  }
+  box.innerHTML = `<table>
+    <thead><tr><th>文件名</th><th>存储名</th><th>大小</th><th>状态</th><th>自解压</th><th>操作</th></tr></thead>
+    <tbody>${files.map((f, i) => {
+      const isZip = (f.originalFileName || "").toLowerCase().endsWith(".zip");
+      return `<tr>
+        <td title="${esc(f.fileName)}">${esc(f.originalFileName)}</td>
+        <td><span class="code-chip" title="${esc(f.storageKey || "")}">${esc((f.fileName || "").split("/").pop().slice(0, 18))}</span></td>
+        <td class="mono">${fmtBytes(f.size)}</td>
+        <td><span class="badge ${f.active ? "ok" : "off"}">${f.active ? "启用" : "关闭"}</span></td>
+        <td><button class="btn btn-sm ${!isZip ? "" : f.selfExtracting ? "btn-danger" : "btn-success"}" ${!isZip ? "disabled" : ""} data-zip="${i}">${f.selfExtracting ? "取消自解压" : "设为自解压"}</button></td>
+        <td style="white-space:nowrap">
+          <button class="btn btn-sm" data-toggle="${i}">${f.active ? "关闭" : "启用"}</button>
+          <button class="btn btn-sm btn-danger" data-remove="${i}">删除</button>
+        </td>
+      </tr>`;
+    }).join("")}</tbody></table>`;
+
+  box.querySelectorAll("[data-toggle]").forEach((btn) => {
+    btn.onclick = async () => {
+      const i = Number(btn.dataset.toggle);
+      const file = publish.config.files[i];
+      try {
+        await api(`/api/storages/${publish.storageId}/software/${publish.softId}/files/${i}`, {
+          method: "PATCH",
+          body: { active: !file.active },
+        });
+        await loadPublish();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    };
+  });
+  box.querySelectorAll("[data-zip]").forEach((btn) => {
+    btn.onclick = async () => {
+      const i = Number(btn.dataset.zip);
+      const file = publish.config.files[i];
+      try {
+        await api(`/api/storages/${publish.storageId}/software/${publish.softId}/files/${i}`, {
+          method: "PATCH",
+          body: { selfExtracting: !file.selfExtracting },
+        });
+        await loadPublish();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    };
+  });
+  box.querySelectorAll("[data-remove]").forEach((btn) => {
+    btn.onclick = async () => {
+      const i = Number(btn.dataset.remove);
+      const file = publish.config.files[i];
+      const ok = await confirmDialog("删除文件", `确定删除「${file.originalFileName}」吗？会同时删掉存储里的对象。`);
+      if (!ok) return;
+      try {
+        await api(`/api/storages/${publish.storageId}/software/${publish.softId}/files/${i}`, { method: "DELETE" });
+        toast("文件已删除", "ok");
+        await loadPublish();
+        await refreshMe();
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    };
+  });
+}
+
+/* ---------- 上传 ---------- */
+let queueSeq = 0;
+
+function enqueueUploads(items) {
+  if (!items.length) return;
+  const queueEl = $("#pub-queue");
+  queueEl.classList.remove("hidden");
+  const limit = 5;
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++];
+      await uploadOne(item);
+    }
+  };
+  Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker)).then(async () => {
+    await loadPublish();
+    await refreshMe();
+  });
+}
+
+async function uploadOne({ file, dir }) {
+  const id = ++queueSeq;
+  const queueEl = $("#pub-queue");
+  const row = document.createElement("div");
+  row.className = "queue-item";
+  row.innerHTML = `
+    <span class="qname">${esc(dir ? dir + "/" : "")}${esc(file.name)}</span>
+    <span class="qstate">准备中</span>
+    <span class="qbar"><i></i></span>`;
+  queueEl.appendChild(row);
+  const statusEl = row.querySelector(".qstate");
+  const bar = row.querySelector(".qbar i");
+
+  let reservationId = "";
+  try {
+    if (file.size > window.__umMaxFileBytes) throw new Error(`超过单文件上限 ${fmtBytes(window.__umMaxFileBytes)}`);
+    statusEl.textContent = "算 MD5";
+    const md5 = md5Hex(await file.arrayBuffer());
+
+    const init = await api(`/api/storages/${publish.storageId}/software/${publish.softId}/files/init`, {
+      method: "POST",
+      body: { originalFileName: file.name, size: file.size, md5, dir: dir || "" },
+    });
+    reservationId = init.reservationId || "";
+
+    statusEl.textContent = "上传中 0%";
+    await putWithProgress(init.url, file, (percent) => {
+      bar.style.width = percent + "%";
+      statusEl.textContent = `上传中 ${Math.round(percent)}%`;
+    });
+
+    await api(`/api/storages/${publish.storageId}/software/${publish.softId}/files/complete`, {
+      method: "POST",
+      body: {
+        reservationId,
+        storageKey: init.storageKey,
+        fileName: init.fileName,
+        originalFileName: file.name,
+        size: file.size,
+        md5,
+      },
+    });
+    row.classList.add("done");
+    bar.style.width = "100%";
+    statusEl.textContent = "完成";
+  } catch (err) {
+    row.classList.add("err");
+    statusEl.textContent = err.message;
+    if (reservationId) {
+      api(`/api/storages/${publish.storageId}/software/${publish.softId}/files/abort`, {
+        method: "POST",
+        body: { reservationId },
+      }).catch(() => {});
+    }
+  }
+}
+
+function putWithProgress(url, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url, true);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress((e.loaded / e.total) * 100);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new Error(`上传失败：HTTP ${xhr.status}（检查桶的 CORS 是否允许 PUT）`));
+    };
+    xhr.onerror = () => reject(new Error("上传失败：网络错误或跨域被拦截（检查桶 CORS）"));
+    xhr.ontimeout = () => reject(new Error("上传超时"));
+    xhr.send(file);
+  });
+}
+
+async function refreshMe() {
+  try {
+    const data = await api("/api/me");
+    state.storages = data.storages || [];
+    renderSidebar();
+    const store = currentStore();
+    if (store) {
+      const q = store.quota || {};
+      if (q.unlimited) {
+        $("#quota-chip").innerHTML = `<span class="dot"></span> 私有库 · 不限`;
+      } else if (q.quotaBytes > 0) {
+        $("#quota-chip").innerHTML = `<span class="dot"></span> ${q.percent}% · ${fmtBytes(q.usedBytes)} / ${fmtBytes(q.quotaBytes)}`;
+      }
+    }
+    loadSoftware(state.currentId);
+  } catch {
+    /* 静默 */
+  }
+}
+
+/* ---------- 新建 / 删除程序 ---------- */
+function openSoftModal() {
+  const form = $("#soft-form");
+  form.reset();
+  $("#soft-error").style.display = "none";
+  openOverlay("#soft-modal");
+  setTimeout(() => form.name.focus(), 50);
+}
+
+async function submitSoft(event) {
+  event.preventDefault();
+  const form = $("#soft-form");
+  const btn = $("#soft-save");
+  const errBox = $("#soft-error");
+  btn.disabled = true;
+  btn.textContent = "创建中…";
+  errBox.style.display = "none";
+  try {
+    const data = await api(`/api/storages/${state.currentId}/software`, {
+      method: "POST",
+      body: {
+        name: form.name.value.trim(),
+        version: form.version.value.trim(),
+        desc: form.desc.value.trim(),
+        log: form.log.value.trim(),
+      },
+    });
+    closeOverlay("#soft-modal");
+    toast(`已创建 ${data.appKey}`, "ok");
+    await loadSoftware(state.currentId);
+    openPublish(data.software.id);
+  } catch (err) {
+    errBox.textContent = err.message;
+    errBox.style.display = "block";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "创建";
+  }
+}
+
+async function deleteCurrentSoftware() {
+  const name = publish.software?.name || publish.softId;
+  const ok = await confirmDialog("删除程序", `确定删除「${name}」及其所有文件吗？此操作不可恢复。`);
+  if (!ok) return;
+  try {
+    await api(`/api/storages/${publish.storageId}/software/${publish.softId}`, { method: "DELETE" });
+    closeOverlay("#publish-modal");
+    toast("程序已删除", "ok");
+    await loadSoftware(publish.storageId);
+    await refreshMe();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function savePubVersion() {
+  const version = $("#pub-version").value.trim();
+  if (!version) return toast("版本号不能为空", "err");
+  try {
+    await api(`/api/storages/${publish.storageId}/software/${publish.softId}`, { method: "PATCH", body: { version } });
+    toast("版本号已保存", "ok");
+    await loadPublish();
+    await loadSoftware(publish.storageId);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function savePubLog() {
+  const log = $("#pub-log").value;
+  try {
+    await api(`/api/storages/${publish.storageId}/software/${publish.softId}`, { method: "PATCH", body: { log } });
+    toast("更新日志已保存", "ok");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
 /* ---------------- 事件绑定 ---------------- */
 function bind() {
   $("#tab-login").onclick = () => setAuthMode("login");
   $("#tab-register").onclick = () => setAuthMode("register");
   $("#auth-form").onsubmit = submitAuth;
   $("#btn-add-store").onclick = () => openStoreModal();
+  $("#soft-form").onsubmit = submitSoft;
+  $("#pub-save-version").onclick = savePubVersion;
+  $("#pub-save-log").onclick = savePubLog;
+  $("#pub-delete-soft").onclick = deleteCurrentSoftware;
+  $("#pub-pick-file").onclick = () => $("#pub-file-input").click();
+  $("#pub-pick-folder").onclick = () => $("#pub-folder-input").click();
+  $("#pub-file-input").onchange = (e) => {
+    const items = Array.from(e.target.files || []).map((file) => ({ file, dir: "" }));
+    e.target.value = "";
+    enqueueUploads(items);
+  };
+  $("#pub-folder-input").onchange = (e) => {
+    const files = Array.from(e.target.files || []);
+    const items = files.map((file) => {
+      const rel = (file.webkitRelativePath || file.name).split("/").slice(1).join("/");
+      const dir = rel.split("/").slice(0, -1).join("/");
+      return { file, dir };
+    });
+    e.target.value = "";
+    enqueueUploads(items);
+  };
+  const drop = $("#pub-drop");
+  ["dragenter", "dragover"].forEach((evt) =>
+    drop.addEventListener(evt, (e) => {
+      e.preventDefault();
+      drop.classList.add("drag");
+    }),
+  );
+  ["dragleave", "drop"].forEach((evt) =>
+    drop.addEventListener(evt, (e) => {
+      e.preventDefault();
+      drop.classList.remove("drag");
+    }),
+  );
+  drop.addEventListener("drop", (e) => {
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length) enqueueUploads(files.map((file) => ({ file, dir: "" })));
+  });
   $("#store-form").onsubmit = submitStore;
   $("#btn-menu").onclick = (e) => {
     e.stopPropagation();
