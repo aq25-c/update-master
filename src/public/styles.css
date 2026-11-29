@@ -279,6 +279,13 @@ td .sub { display: block; color: var(--text-3); font-size: 11px; margin-top: 2px
 
 /* ---------- 接口说明 ---------- */
 .doc { display: grid; gap: 16px; }
+.doc-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.doc-tab {
+  border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-2);
+  padding: 7px 16px; border-radius: 999px; font-size: 13px; cursor: pointer; transition: .15s;
+}
+.doc-tab:hover { border-color: var(--accent); color: var(--accent); }
+.doc-tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .doc-section h3 { margin: 0 0 6px; font-size: 16px; }
 .doc-section .lead { color: var(--text-2); font-size: 13px; margin: 0 0 12px; }
 .doc-code {
@@ -288,6 +295,7 @@ td .sub { display: block; color: var(--text-3); font-size: 11px; margin-top: 2px
 }
 [data-theme="light"] .doc-code { background: #1b1e26; }
 .doc-table th { background: var(--bg-soft); }
+.doc-table td code { white-space: nowrap; }
 .doc-table td code, .doc-section code.inline {
   background: var(--bg-soft); padding: 1px 6px; border-radius: 5px;
   font-family: ui-monospace, Menlo, monospace; font-size: 12px;

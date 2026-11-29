@@ -311,7 +311,7 @@ export class S3Client {
   async putBucketCors(origins: string[]): Promise<void> {
     const xml = `<CORSConfiguration><CORSRule>${origins
       .map((o) => `<AllowedOrigin>${o.replace(/[<>&]/g, "")}</AllowedOrigin>`)
-      .join("")}<AllowedMethod>GET</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3600</MaxAgeSeconds></CORSRule></CORSConfiguration>`;
+      .join("")}<AllowedMethod>GET</AllowedMethod><AllowedMethod>POST</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedMethod>DELETE</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><ExposeHeader>x-oss-request-id</ExposeHeader><ExposeHeader>x-cos-request-id</ExposeHeader><MaxAgeSeconds>1</MaxAgeSeconds></CORSRule></CORSConfiguration>`;
     const md5 = createHash("md5").update(xml).digest("base64");
     const res = await this.request("PUT", "", {
       body: xml,

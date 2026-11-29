@@ -794,8 +794,13 @@ function renderDocs() {
   $("#quota-chip").innerHTML = `<span class="dot"></span> 只读文档`;
   $("#content").innerHTML = `
   <div class="doc">
+    <div class="doc-tabs">
+      <button class="doc-tab" data-doc="update">更新接口</button>
+      <button class="doc-tab" data-doc="s3">S3 配置</button>
+      <button class="doc-tab" data-doc="regions">服务域名 / Region</button>
+    </div>
 
-    <section class="card doc-section">
+    <section class="card doc-section" id="doc-update">
       <div class="card-head"><div><div class="title">更新接口</div><div class="meta">客户端只需要调这一个接口</div></div></div>
       <div class="card-body">
         <p class="lead">按程序标识取某个软件的最新版本（或指定版本），返回版本信息、更新日志和每个文件的下载地址。不需要登录，不需要桶的公共读。</p>
@@ -934,22 +939,36 @@ curl "${host}/api/v1/update/lib-a3f9k2-S1001?version=1.0.0"</pre>
         </ul>
 
         <h4 style="margin:0 0 8px">2. CORS（浏览器直传必须）</h4>
-        <p class="lead" style="margin-bottom:8px">后台是在浏览器里直接 PUT 到存储的，桶没配 CORS 会报“跨域被拦截”。允许来源填后台域名。</p>
-        <div class="doc-note" style="margin-bottom:10px">
-          <span><b>可以一键写：</b>存储管理 → 对应库 → 「CORS」按钮，会把当前后台地址写进桶。需要 AccessKey 有 PutBucketCors 权限（阿里云 RAM：<code>oss:PutBucketCors</code>；AWS/MinIO：<code>s3:PutBucketCORS</code>）。报 AccessDenied 就按下面 XML 手工配一次。</span>
+        <p class="lead" style="margin-bottom:10px">后台是在浏览器里直接 PUT 到存储的，桶没配 CORS 会报“跨域被拦截”。按下面这张表填，和 MinIO / 阿里云 OSS / 腾讯云 COS 的控制台字段一一对应。</p>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>控制台字段</th><th>填什么</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>来源 / Origin</td><td><code>http://你的后台地址:端口</code></td><td>可以多行；临时测试可填 <code>*</code>，正式环境别用。</td></tr>
+            <tr><td>允许 Methods</td><td><code>GET</code>、<code>POST</code>、<code>PUT</code>、<code>DELETE</code>、<code>HEAD</code></td><td>全勾最省事，浏览器预检一次就过。</td></tr>
+            <tr><td>允许 Headers</td><td><code>*</code></td><td>上传会带 <code>content-type</code>、<code>x-amz-*</code> 等，用通配最稳。</td></tr>
+            <tr><td>暴露 Headers / ExposeHeader</td><td><code>ETag</code>、<code>x-oss-request-id</code>（腾讯云用 <code>x-cos-request-id</code>）</td><td>上传完要读 ETag 校验；不支持通配符，一行一个。</td></tr>
+            <tr><td>缓存时间（秒）</td><td><code>1</code></td><td>设 0 或 1。改完规则立刻生效，不会被浏览器缓存的预检结果挡住。</td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="doc-note" style="margin:10px 0 12px">
+          <span><b>可以一键写：</b>存储管理 → 对应库 → 「CORS」按钮，会按上表把当前后台地址写进桶。需要 AccessKey 有 PutBucketCors 权限（阿里云 RAM：<code>oss:PutBucketCors</code>；AWS/MinIO：<code>s3:PutBucketCORS</code>）。报 AccessDenied 就按下面 XML 手工配一次。</span>
         </div>
         <pre class="doc-code">&lt;CORSConfiguration&gt;
   &lt;CORSRule&gt;
-    &lt;AllowedOrigin&gt;https://update.example.com&lt;/AllowedOrigin&gt;
+    &lt;AllowedOrigin&gt;http://192.168.1.10:8877&lt;/AllowedOrigin&gt;
     &lt;AllowedMethod&gt;GET&lt;/AllowedMethod&gt;
+    &lt;AllowedMethod&gt;POST&lt;/AllowedMethod&gt;
     &lt;AllowedMethod&gt;PUT&lt;/AllowedMethod&gt;
+    &lt;AllowedMethod&gt;DELETE&lt;/AllowedMethod&gt;
     &lt;AllowedMethod&gt;HEAD&lt;/AllowedMethod&gt;
     &lt;AllowedHeader&gt;*&lt;/AllowedHeader&gt;
     &lt;ExposeHeader&gt;ETag&lt;/ExposeHeader&gt;
-    &lt;MaxAgeSeconds&gt;3600&lt;/MaxAgeSeconds&gt;
+    &lt;ExposeHeader&gt;x-oss-request-id&lt;/ExposeHeader&gt;
+    &lt;MaxAgeSeconds&gt;1&lt;/MaxAgeSeconds&gt;
   &lt;/CORSRule&gt;
 &lt;/CORSConfiguration&gt;</pre>
-        <p class="lead" style="margin:10px 0 0">MinIO 用 mc 的话：<code class="inline">mc admin config set ALIAS api cors_allow_origin="https://update.example.com"</code>，或在控制台 Bucket → CORS 里加同样的规则。</p>
+        <p class="lead" style="margin:10px 0 0">MinIO 用 mc 的话：<code class="inline">mc cors set myminio/updates cors.xml</code>（cors.xml 就是上面这段），或在控制台 Bucket → CORS 里加同样的规则。</p>
 
         <h4 style="margin:18px 0 8px">3. Endpoint / Region / Path-Style</h4>
         <div class="table-wrap"><table class="doc-table">
@@ -979,7 +998,101 @@ curl "${host}/api/v1/update/lib-a3f9k2-S1001?version=1.0.0"</pre>
         </div>
       </div>
     </section>
+
+    <section class="card doc-section" id="doc-regions">
+      <div class="card-head"><div><div class="title">服务域名 / Region ID</div><div class="meta">新建库时 Endpoint 和 Region 照这里填</div></div></div>
+      <div class="card-body">
+        <p class="lead">Endpoint 前面加 <code class="inline">https://</code>；Region 填「Region ID」这一列。下面都是外网地址，后台跑在本地电脑/NAS 上用外网；只有跟存储同地域的阿里云 ECS 才用内网地址。</p>
+
+        <h4 style="margin:14px 0 8px">七牛云（S3 兼容）</h4>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>存储区域</th><th>Region ID</th><th>Endpoint</th></tr></thead>
+          <tbody>
+            <tr><td>华东-浙江</td><td><code>cn-east-1</code></td><td><code>s3.cn-east-1.qiniucs.com</code></td></tr>
+            <tr><td>华东-浙江2</td><td><code>cn-east-2</code></td><td><code>s3.cn-east-2.qiniucs.com</code></td></tr>
+            <tr><td>华北-河北</td><td><code>cn-north-1</code></td><td><code>s3.cn-north-1.qiniucs.com</code></td></tr>
+            <tr><td>华南-广东</td><td><code>cn-south-1</code></td><td><code>s3.cn-south-1.qiniucs.com</code></td></tr>
+            <tr><td>北美-洛杉矶</td><td><code>us-north-1</code></td><td><code>s3.us-north-1.qiniucs.com</code></td></tr>
+            <tr><td>亚太-新加坡</td><td><code>ap-southeast-1</code></td><td><code>s3.ap-southeast-1.qiniucs.com</code></td></tr>
+            <tr><td>亚太-河内</td><td><code>ap-southeast-2</code></td><td><code>s3.ap-southeast-2.qiniucs.com</code></td></tr>
+            <tr><td>亚太-胡志明</td><td><code>ap-southeast-3</code></td><td><code>s3.ap-southeast-3.qiniucs.com</code></td></tr>
+          </tbody>
+        </table></div>
+        <p class="lead" style="margin:8px 0 16px">七牛先按默认（Path-Style 关）填；测试连接报错再打开 Path-Style 试一次。</p>
+
+        <h4 style="margin:0 0 8px">阿里云 OSS · 中国内地 + 香港</h4>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>地域</th><th>Region ID</th><th>外网 Endpoint</th></tr></thead>
+          <tbody>
+            <tr><td>华东1（杭州）</td><td><code>cn-hangzhou</code></td><td><code>oss-cn-hangzhou.aliyuncs.com</code></td></tr>
+            <tr><td>华东2（上海）</td><td><code>cn-shanghai</code></td><td><code>oss-cn-shanghai.aliyuncs.com</code></td></tr>
+            <tr><td>华北1（青岛）</td><td><code>cn-qingdao</code></td><td><code>oss-cn-qingdao.aliyuncs.com</code></td></tr>
+            <tr><td>华北2（北京）</td><td><code>cn-beijing</code></td><td><code>oss-cn-beijing.aliyuncs.com</code></td></tr>
+            <tr><td>华北3（张家口）</td><td><code>cn-zhangjiakou</code></td><td><code>oss-cn-zhangjiakou.aliyuncs.com</code></td></tr>
+            <tr><td>华北5（呼和浩特）</td><td><code>cn-huhehaote</code></td><td><code>oss-cn-huhehaote.aliyuncs.com</code></td></tr>
+            <tr><td>华北6（乌兰察布）</td><td><code>cn-wulanchabu</code></td><td><code>oss-cn-wulanchabu.aliyuncs.com</code></td></tr>
+            <tr><td>华中1（武汉）</td><td><code>cn-wuhan-lr</code></td><td><code>oss-cn-wuhan-lr.aliyuncs.com</code></td></tr>
+            <tr><td>华南1（深圳）</td><td><code>cn-shenzhen</code></td><td><code>oss-cn-shenzhen.aliyuncs.com</code></td></tr>
+            <tr><td>华南2（河源）</td><td><code>cn-heyuan</code></td><td><code>oss-cn-heyuan.aliyuncs.com</code></td></tr>
+            <tr><td>华南3（广州）</td><td><code>cn-guangzhou</code></td><td><code>oss-cn-guangzhou.aliyuncs.com</code></td></tr>
+            <tr><td>西南1（成都）</td><td><code>cn-chengdu</code></td><td><code>oss-cn-chengdu.aliyuncs.com</code></td></tr>
+            <tr><td>西北2（中卫）</td><td><code>cn-zhongwei</code></td><td><code>oss-cn-zhongwei.aliyuncs.com</code></td></tr>
+            <tr><td>中国香港</td><td><code>cn-hongkong</code></td><td><code>oss-cn-hongkong.aliyuncs.com</code></td></tr>
+            <tr><td>华东5（南京，关停中）</td><td><code>cn-nanjing</code></td><td><code>oss-cn-nanjing.aliyuncs.com</code></td></tr>
+            <tr><td>华东6（福州，关停中）</td><td><code>cn-fuzhou</code></td><td><code>oss-cn-fuzhou.aliyuncs.com</code></td></tr>
+          </tbody>
+        </table></div>
+
+        <h4 style="margin:18px 0 8px">阿里云 OSS · 海外</h4>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>地域</th><th>Region ID</th><th>外网 Endpoint</th></tr></thead>
+          <tbody>
+            <tr><td>日本（东京）</td><td><code>ap-northeast-1</code></td><td><code>oss-ap-northeast-1.aliyuncs.com</code></td></tr>
+            <tr><td>韩国（首尔）</td><td><code>ap-northeast-2</code></td><td><code>oss-ap-northeast-2.aliyuncs.com</code></td></tr>
+            <tr><td>新加坡</td><td><code>ap-southeast-1</code></td><td><code>oss-ap-southeast-1.aliyuncs.com</code></td></tr>
+            <tr><td>马来西亚（吉隆坡）</td><td><code>ap-southeast-3</code></td><td><code>oss-ap-southeast-3.aliyuncs.com</code></td></tr>
+            <tr><td>印度尼西亚（雅加达）</td><td><code>ap-southeast-5</code></td><td><code>oss-ap-southeast-5.aliyuncs.com</code></td></tr>
+            <tr><td>菲律宾（马尼拉）</td><td><code>ap-southeast-6</code></td><td><code>oss-ap-southeast-6.aliyuncs.com</code></td></tr>
+            <tr><td>泰国（曼谷）</td><td><code>ap-southeast-7</code></td><td><code>oss-ap-southeast-7.aliyuncs.com</code></td></tr>
+            <tr><td>德国（法兰克福）</td><td><code>eu-central-1</code></td><td><code>oss-eu-central-1.aliyuncs.com</code></td></tr>
+            <tr><td>英国（伦敦）</td><td><code>eu-west-1</code></td><td><code>oss-eu-west-1.aliyuncs.com</code></td></tr>
+            <tr><td>法国（巴黎）</td><td><code>eu-west-2</code></td><td><code>oss-eu-west-2.aliyuncs.com</code></td></tr>
+            <tr><td>美国（硅谷）</td><td><code>us-west-1</code></td><td><code>oss-us-west-1.aliyuncs.com</code></td></tr>
+            <tr><td>美国（弗吉尼亚）</td><td><code>us-east-1</code></td><td><code>oss-us-east-1.aliyuncs.com</code></td></tr>
+            <tr><td>墨西哥</td><td><code>na-south-1</code></td><td><code>oss-na-south-1.aliyuncs.com</code></td></tr>
+            <tr><td>阿联酋（迪拜）</td><td><code>me-east-1</code></td><td><code>oss-me-east-1.aliyuncs.com</code></td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="doc-note" style="margin-top:14px">
+          <span>内网 Endpoint 形如 <code>oss-cn-hangzhou-internal.aliyuncs.com</code>，只在同地域 ECS 里能用；后台跑在你电脑或 NAS 上就用外网地址。</span>
+        </div>
+      </div>
+    </section>
   </div>`;
+  bindDocTabs();
+}
+
+function bindDocTabs() {
+  const keys = ["update", "s3", "regions"];
+  const apply = (k) => {
+    state.docTab = k;
+    $$("#content .doc-tab").forEach((b) => b.classList.toggle("on", b.dataset.doc === k));
+    keys.forEach((id) => {
+      const el = $("#doc-" + id);
+      if (el) el.hidden = id !== k;
+    });
+    $(".main")?.scrollTo?.(0, 0);
+    window.scrollTo(0, 0);
+  };
+  $$("#content .doc-tab").forEach((b) => {
+    b.onclick = () => {
+      apply(b.dataset.doc);
+      history.replaceState(null, "", "#docs/" + b.dataset.doc);
+    };
+  });
+  const fromHash = (location.hash.match(/^#docs\/([a-z]+)/) || [])[1];
+  apply(keys.includes(fromHash) ? fromHash : keys.includes(state.docTab) ? state.docTab : "update");
 }
 
 /* ---------------- 首页 ---------------- */
@@ -1544,7 +1657,7 @@ function bind() {
   $("#nav-software").onclick = () => { state.view = "software"; state.currentSoftId = null; renderSidebar(); renderContent(); };
   $("#nav-storage").onclick = () => { state.view = "storage"; renderSidebar(); renderContent(); };
   $("#nav-docs").onclick = () => { state.view = "docs"; renderSidebar(); $("#content").scrollTop = 0; renderContent(); };
-  $("#store-docs-link").onclick = () => { closeOverlay("#store-modal"); state.view = "docs"; renderSidebar(); renderContent(); };
+  $("#store-docs-link").onclick = () => { closeOverlay("#store-modal"); state.view = "docs"; state.docTab = "s3"; renderSidebar(); renderContent(); };
   $("#menu-users").onclick = openUsers;
   $("#menu-quotas").onclick = openQuotas;
   $("#menu-audit").onclick = openAudit;

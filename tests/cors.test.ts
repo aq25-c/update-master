@@ -32,15 +32,19 @@ after(async () => {
 });
 
 describe("一键写 CORS", () => {
-  it("写入桶级 CORS，规则带当前后台来源和三种方法", async () => {
+  it("写入桶级 CORS，规则带当前后台来源和全部方法", async () => {
     const res = await admin.post(`/api/storages/${storageId}/cors`, { origin: "http://192.168.1.10:8877" });
     assert.equal(res.status, 200, JSON.stringify(res.json));
     assert.equal(res.json.origin, "http://192.168.1.10:8877");
     assert.equal(fake.cors.length, 1);
     const xml = fake.cors[0];
     assert.ok(xml.includes("<AllowedOrigin>http://192.168.1.10:8877</AllowedOrigin>"), xml);
-    for (const m of ["GET", "PUT", "HEAD"]) assert.ok(xml.includes(`<AllowedMethod>${m}</AllowedMethod>`), m);
+    for (const m of ["GET", "POST", "PUT", "DELETE", "HEAD"]) {
+      assert.ok(xml.includes(`<AllowedMethod>${m}</AllowedMethod>`), m);
+    }
     assert.ok(xml.includes("<ExposeHeader>ETag</ExposeHeader>"));
+    assert.ok(xml.includes("<ExposeHeader>x-oss-request-id</ExposeHeader>"));
+    assert.ok(xml.includes("<MaxAgeSeconds>1</MaxAgeSeconds>"));
   });
 
   it("请求带 Content-MD5（S3 规范要求），并能读回现有规则", async () => {

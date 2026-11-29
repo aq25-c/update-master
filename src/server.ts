@@ -33,7 +33,7 @@ import { registerPublicRoutes } from "./routes/public.ts";
 import { registerSoftwareRoutes } from "./routes/software.ts";
 import { registerStatsRoutes } from "./routes/stats.ts";
 
-export const SERVER_VERSION = "0.12.1";
+export const SERVER_VERSION = "0.13.0";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",

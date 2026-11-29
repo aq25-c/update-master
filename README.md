@@ -70,6 +70,7 @@ GET /api/v1/update/lib-4f1971-S1001
 - 老客户端兼容：`GET /api/v1/config/{appKey}` 返回原配置结构，`downloadUrl` 同样换成预签名
 - 无需登录，按 IP 限流 120 次/分钟
 - **完整字段表、错误码、调用示例在后台左侧「接口说明」页**（只讲更新接口，可直接发给客户端开发）
+- 「接口说明」分三页签：更新接口 / S3 配置 / 服务域名 Region（七牛云 + 阿里云各地域 Endpoint 对照，新建库直接照抄）
 
 ## 上传（浏览器直传，桶保持私有）
 
@@ -88,17 +89,20 @@ GET /api/v1/update/lib-4f1971-S1001
 <CORSConfiguration>
   <CORSRule>
     <AllowedOrigin>https://update.example.com</AllowedOrigin>
-    <AllowedMethod>PUT</AllowedMethod>
     <AllowedMethod>GET</AllowedMethod>
+    <AllowedMethod>POST</AllowedMethod>
+    <AllowedMethod>PUT</AllowedMethod>
+    <AllowedMethod>DELETE</AllowedMethod>
     <AllowedMethod>HEAD</AllowedMethod>
     <AllowedHeader>*</AllowedHeader>
     <ExposeHeader>ETag</ExposeHeader>
-    <MaxAgeSeconds>3600</MaxAgeSeconds>
+    <ExposeHeader>x-oss-request-id</ExposeHeader>
+    <MaxAgeSeconds>1</MaxAgeSeconds>
   </CORSRule>
 </CORSConfiguration>
 ```
 
-MinIO / 自建 S3 同理，允许来源填后台域名即可。
+MinIO / 自建 S3 同理，允许来源填后台域名即可。缓存时间填 1 秒（改完规则立刻生效，不被旧预检缓存挡住）。
 
 ### 新建 S3 库前，存储侧要有这些
 
