@@ -1,6 +1,6 @@
 {
   "name": "update-master",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "程序更新大师：多用户发布平台（S3 存储、公共库配额、客户端单接口）",
   "type": "module",

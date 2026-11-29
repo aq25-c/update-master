@@ -31,7 +31,7 @@ import { registerStorageRoutes } from "./routes/storages.ts";
 import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
 
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.2.0";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
