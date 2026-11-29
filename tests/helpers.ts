@@ -13,6 +13,9 @@ process.env.ADMIN_PASSWORD = "admin-pass-123";
 process.env.LOG_LEVEL = "error";
 process.env.PUBLIC_URL = "";
 process.env.RATE_LIMIT_DISABLED = "1";
+// 其他测试不关心授权限额，默认放宽；license.test.ts 会自己改回 3/2
+process.env.FREE_SOFTWARE_LIMIT ??= "999";
+process.env.FREE_VERSION_LIMIT ??= "999";
 
 const { startServer } = await import("../src/server.ts");
 

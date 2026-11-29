@@ -34,6 +34,7 @@ import {
 import type { ConfigFile, SoftwareRow } from "../store/software.ts";
 import { addUsage, commit, formatBytes, quotaSummary, release, reserve, setUsage } from "../store/quota.ts";
 import { audit } from "../store/audit.ts";
+import { assertCanAddSoftware, assertCanAddVersion } from "../store/license.ts";
 import { config } from "../config.ts";
 import { invalidateSoftwareCache } from "./public.ts";
 import { invalidateStats } from "../store/stats.ts";
@@ -89,6 +90,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const log = bodyStr(ctx.body, "log", { required: false, max: 5000 });
       const desc = bodyStr(ctx.body, "desc", { required: false, max: 500 });
 
+      assertCanAddSoftware();
       const result = await createSoftware(user.id, storage, { name, version, desc, log });
       invalidateSoftwareCache(storage.id);
       invalidateStats(user.id);
@@ -196,6 +198,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         throw forbidden("当前库已不可用，请选择新的库后重新上传", "STORAGE_REVOKED");
       }
 
+      assertCanAddVersion(soft.id);
       const copyFrom = copyFromRaw || (target.id === storage.id ? listVersions(soft)[0]?.version ?? null : null);
       const result = await addVersion(soft, storage, {
         version,

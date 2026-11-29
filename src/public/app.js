@@ -35,6 +35,7 @@ const state = {
   authMode: "login",
   view: "home",
   editingStore: null,
+  license: null,
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -223,6 +224,7 @@ function renderSidebar() {
   $("#nav-home")?.classList.toggle("on", state.view === "home");
   $("#nav-software")?.classList.toggle("on", state.view === "software");
   $("#nav-storage")?.classList.toggle("on", state.view === "storage");
+  $("#nav-license")?.classList.toggle("on", state.view === "license");
   $("#nav-docs")?.classList.toggle("on", state.view === "docs");
 }
 
@@ -278,18 +280,24 @@ function updateQuotaChip() {
 function renderSoftwareList() {
   $("#page-title").textContent = "软件管理";
   $("#quota-chip").innerHTML = `<span class="dot"></span> 共 ${state.software.length} 个软件`;
+  const lic = state.license;
+  const licHint = lic && !lic.activated
+    ? `<div class="doc-note warn" style="margin-bottom:14px"><span>未激活：最多 ${lic.limits?.software ?? 3} 个软件、每个软件 ${lic.limits?.versions ?? 2} 个版本。${state.user?.role === "owner" ? '<a href="#" id="go-license">去激活</a>，' : ""}激活后不限。</span></div>`
+    : "";
   if (!state.software.length) {
     $("#content").innerHTML = `
+      ${licHint}
       <div class="card empty-card"><div class="empty">
         <div class="ico-big">${ICONS.box}</div>
         <p>还没有软件<br><span style="font-size:12px">新建一个软件，选一个库，再从 1.0.0 开始发版本</span></p>
         <button class="btn btn-primary" id="empty-new-soft">新建第一个软件</button>
       </div></div>`;
     $("#empty-new-soft").onclick = openSoftModal;
+    $("#go-license") && ($("#go-license").onclick = (e) => { e.preventDefault(); state.view = "license"; renderSidebar(); renderContent(); });
     return;
   }
-
   $("#content").innerHTML = `
+    ${licHint}
     <div class="card">
       <div class="card-head">
         <div><div class="title">我的软件</div><div class="meta">点一行查看版本和文件</div></div>
@@ -307,6 +315,7 @@ function renderSoftwareList() {
       </table></div>
     </div>`;
   $("#list-new-soft").onclick = openSoftModal;
+  $("#go-license") && ($("#go-license").onclick = (e) => { e.preventDefault(); state.view = "license"; renderSidebar(); renderContent(); });
   $$("#content [data-open]").forEach((tr) => {
     tr.onclick = () => selectSoft(tr.dataset.open);
   });
@@ -315,6 +324,7 @@ function renderSoftwareList() {
 function renderContent() {
   if (state.view === "home") { renderHome(); return; }
   if (state.view === "storage") { renderStoragePage(); return; }
+  if (state.view === "license") { renderLicensePage(); return; }
   if (state.view === "docs") { renderDocs(); return; }
   const soft = currentSoft();
   if (!soft) { renderSoftwareList(); return; }
@@ -626,6 +636,7 @@ async function refreshMe() {
     state.storages = data.storages || [];
     state.maxFileBytes = data.maxFileBytes || state.maxFileBytes;
     await refreshSoftwareList();
+    await loadLicense();
     renderSidebar();
     const soft = currentSoft();
     if (soft) {
@@ -674,6 +685,7 @@ async function submitSoft(event) {
     closeOverlay("#soft-modal");
     toast(`已创建 ${data.appKey}`, "ok");
     await refreshSoftwareList();
+    await loadLicense();
     renderSidebar();
     await selectSoft(data.software.id);
   } catch (err) {
@@ -746,6 +758,7 @@ async function submitVersion(event) {
     state.version = data.version.version;
     await loadVersion();
     await refreshSoftwareList();
+    await loadLicense();
     renderSidebar();
   } catch (err) {
     errBox.textContent = err.message;
@@ -768,6 +781,7 @@ async function deleteVersion() {
     state.version = state.detail.versions?.[0]?.version || null;
     await loadVersion();
     await refreshSoftwareList();
+    await loadLicense();
     renderSidebar();
   } catch (err) { toast(err.message, "err"); }
 }
@@ -782,9 +796,142 @@ async function deleteSoftware() {
     toast("软件已删除", "ok");
     state.currentSoftId = null;
     await refreshSoftwareList();
+    await loadLicense();
     renderSidebar();
     renderContent();
   } catch (err) { toast(err.message, "err"); }
+}
+
+/* ---------------- 授权 ---------------- */
+async function loadLicense() {
+  try {
+    const data = await api("/api/license");
+    state.license = data.license;
+  } catch {
+    /* 未登录或接口异常时保持原值 */
+  }
+  return state.license;
+}
+
+function licTime(v) {
+  if (!v) return "-";
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return "-";
+  return d.toLocaleString("zh-CN", { hour12: false });
+}
+
+async function renderLicensePage() {
+  $("#page-title").textContent = "授权";
+  const st = state.license || (await loadLicense()) || {};
+  const on = Boolean(st.activated);
+  const isOwner = state.user?.role === "owner";
+  $("#quota-chip").innerHTML = `<span class="dot"></span> ${on ? "已激活" : "未激活 · 限 3 个软件 / 2 个版本"}`;
+
+  $("#content").innerHTML = `
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head">
+        <div>
+          <div class="title">${on ? "已激活" : "未激活"}</div>
+          <div class="meta">${esc(st.label || "未激活")}${st.daysLeft !== null && st.daysLeft !== undefined ? ` · 剩余 ${st.daysLeft} 天` : ""}</div>
+        </div>
+        <div class="actions">
+          ${isOwner && st.licenseNo ? `<button class="btn btn-sm" id="lic-check">立即检查</button>` : ""}
+          ${isOwner && st.licenseNo ? `<button class="btn btn-sm btn-danger" id="lic-off">解除激活</button>` : ""}
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="kv-grid">
+          <div><div class="k">授权编号</div><div class="v mono">${esc(st.licenseNo || "-")}</div></div>
+          <div><div class="k">到期时间</div><div class="v">${licTime(st.expiresAt)}</div></div>
+          <div><div class="k">产品 / 模块编码</div><div class="v mono">${esc(st.productCode || "-")} / ${esc(st.moduleCode || "-")}</div></div>
+          <div><div class="k">授权服务器</div><div class="v">${esc(st.serverUrl || "-")}</div></div>
+          <div><div class="k">账号</div><div class="v">${esc(st.username || "-")}</div></div>
+          <div><div class="k">设备 ID</div><div class="v mono" style="font-size:11px">${esc(st.deviceId || "-")}</div></div>
+          <div><div class="k">上次检查</div><div class="v">${licTime(st.lastOkAt)}</div></div>
+          <div><div class="k">额度</div><div class="v">${on ? "不限" : "3 个软件 · 每软件 2 个版本"}</div></div>
+        </div>
+        ${st.lastError ? `<div class="hint" style="color:var(--danger); margin-top:12px">${esc(st.lastError)}</div>` : ""}
+        <div class="doc-note warn" style="margin-top:14px">
+          <span>未激活时最多 3 个软件、每个软件 2 个版本，激活后不限。已发布的版本和客户端下载不受影响；连续 ${st.offlineGraceDays || 7} 天联系不上授权服务器会降回未激活。</span>
+        </div>
+      </div>
+    </div>
+
+    ${isOwner ? `
+    <div class="card">
+      <div class="card-head"><div><div class="title">登录授权系统激活</div><div class="meta">用授权系统的客户账号登录，自动绑定这台设备</div></div></div>
+      <div class="card-body">
+        <form id="lic-form">
+          <div class="row2">
+            <div class="field"><label>授权服务器</label><input name="serverUrl" placeholder="https://license.example.com" value="${esc(st.serverUrl || "")}" required></div>
+            <div class="field"><label>账号</label><input name="username" placeholder="授权系统用户名" value="${esc(st.username || "")}" required></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label>密码</label><input name="password" type="password" placeholder="授权系统密码" required></div>
+            <div class="field"><label>设备 ID（自动）</label><input value="${esc(st.deviceId || "")}" disabled></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label>产品编码</label><input name="productCode" value="${esc(st.productCode || "2")}" required></div>
+            <div class="field"><label>模块编码</label><input name="moduleCode" value="${esc(st.moduleCode || "1")}" required></div>
+          </div>
+          <div id="lic-error" class="hint" style="display:none; color:var(--danger)"></div>
+          <div style="display:flex; gap:10px; margin-top:6px">
+            <button class="btn btn-primary" type="submit">${on ? "换账号重新激活" : "激活"}</button>
+            <span class="hint" style="align-self:center">激活会占用该账号在这个产品下的一个设备席位</span>
+          </div>
+        </form>
+      </div>
+    </div>` : ""}`;
+
+  $("#lic-check") && ($("#lic-check").onclick = async () => {
+    const b = $("#lic-check"); b.disabled = true;
+    try { await api("/api/license/heartbeat", { method: "POST", body: {} }); toast("已检查授权状态", "ok"); }
+    catch (err) { toast(err.message, "err"); }
+    b.disabled = false;
+    await loadLicense(); renderLicensePage();
+  });
+
+  $("#lic-off") && ($("#lic-off").onclick = async () => {
+    if (!confirm("解除激活？解除后回到 3 个软件 / 2 个版本的限额，已发布内容不受影响。")) return;
+    try {
+      await api("/api/license", { method: "DELETE" });
+      toast("已解除激活", "ok");
+      await loadLicense(); renderLicensePage();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  const form = $("#lic-form");
+  if (form) {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const errBox = $("#lic-error");
+      errBox.style.display = "none";
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true;
+      btn.textContent = "正在激活…";
+      try {
+        await api("/api/license/activate", {
+          method: "POST",
+          body: {
+            serverUrl: form.serverUrl.value.trim(),
+            username: form.username.value.trim(),
+            password: form.password.value,
+            productCode: form.productCode.value.trim(),
+            moduleCode: form.moduleCode.value.trim(),
+          },
+        });
+        toast("激活成功", "ok");
+        await loadLicense();
+        await refreshSoftwareList();
+        renderLicensePage();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.style.display = "block";
+        btn.disabled = false;
+        btn.textContent = on ? "换账号重新激活" : "激活";
+      }
+    };
+  }
 }
 
 /* ---------------- 接口说明 ---------------- */
@@ -1656,6 +1803,7 @@ function bind() {
   $("#nav-home").onclick = () => { state.view = "home"; renderSidebar(); renderContent(); };
   $("#nav-software").onclick = () => { state.view = "software"; state.currentSoftId = null; renderSidebar(); renderContent(); };
   $("#nav-storage").onclick = () => { state.view = "storage"; renderSidebar(); renderContent(); };
+  $("#nav-license").onclick = () => { state.view = "license"; renderSidebar(); renderContent(); };
   $("#nav-docs").onclick = () => { state.view = "docs"; renderSidebar(); $("#content").scrollTop = 0; renderContent(); };
   $("#store-docs-link").onclick = () => { closeOverlay("#store-modal"); state.view = "docs"; state.docTab = "s3"; renderSidebar(); renderContent(); };
   $("#menu-users").onclick = openUsers;

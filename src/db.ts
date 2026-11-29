@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 export const db = new DatabaseSync(config.dbFile);
 
@@ -141,6 +141,27 @@ CREATE TABLE IF NOT EXISTS downloads (
 );
 CREATE INDEX IF NOT EXISTS idx_downloads_at ON downloads(at DESC);
 CREATE INDEX IF NOT EXISTS idx_downloads_soft ON downloads(soft_id, at DESC);
+
+
+CREATE TABLE IF NOT EXISTS license_state (
+  id                 INTEGER PRIMARY KEY CHECK (id = 1),
+  server_url         TEXT NOT NULL DEFAULT '',
+  username           TEXT NOT NULL DEFAULT '',
+  license_key_enc    TEXT NOT NULL DEFAULT '',
+  license_key_iv     TEXT NOT NULL DEFAULT '',
+  license_id         TEXT NOT NULL DEFAULT '',
+  license_no         TEXT NOT NULL DEFAULT '',
+  product_code       TEXT NOT NULL DEFAULT '2',
+  module_code        TEXT NOT NULL DEFAULT '1',
+  device_id          TEXT NOT NULL DEFAULT '',
+  expires_at         TEXT,
+  activated_at       TEXT,
+  last_heartbeat_at  TEXT,
+  last_ok_at         TEXT,
+  last_status        TEXT NOT NULL DEFAULT 'inactive',
+  last_module_active INTEGER NOT NULL DEFAULT 1,
+  last_error         TEXT
+);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

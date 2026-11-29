@@ -32,8 +32,10 @@ import { registerAdminRoutes } from "./routes/admin.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
 import { registerSoftwareRoutes } from "./routes/software.ts";
 import { registerStatsRoutes } from "./routes/stats.ts";
+import { registerLicenseRoutes } from "./routes/license.ts";
+import { heartbeat, licenseStatus } from "./store/license.ts";
 
-export const SERVER_VERSION = "0.14.0";
+export const SERVER_VERSION = "0.15.0";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -55,6 +57,7 @@ function buildRoutes(): Route[] {
   registerPublicRoutes(routes);
   registerSoftwareRoutes(routes);
   registerStatsRoutes(routes);
+  registerLicenseRoutes(routes);
   routes.push({
     method: "GET",
     pattern: "/healthz",
@@ -271,6 +274,16 @@ export function startServer(port = config.port): Promise<StartedServer> {
   const sessionTimer = setInterval(() => cleanupSessions(), 3600_000);
   sessionTimer.unref?.();
 
+  // 授权心跳：每 24 小时一次；启动后 30 秒先补一次（激活过的才发）
+  const licenseTimer = setInterval(() => {
+    heartbeat({ quiet: true }).catch(() => {});
+  }, 24 * 3600_000);
+  licenseTimer.unref?.();
+  const licenseBoot = setTimeout(() => {
+    if (licenseStatus().reason !== "inactive") heartbeat({ quiet: true }).catch(() => {});
+  }, 30_000);
+  licenseBoot.unref?.();
+
   const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
       try {
@@ -294,6 +307,8 @@ export function startServer(port = config.port): Promise<StartedServer> {
           new Promise<void>((done) => {
             clearInterval(sweeper);
             clearInterval(sessionTimer);
+            clearInterval(licenseTimer);
+            clearTimeout(licenseBoot);
             server.close(() => done());
           }),
       });
