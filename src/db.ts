@@ -1,0 +1,146 @@
+/**
+ * SQLite（node:sqlite）：账号、会话、库、配额、索引、审计。
+ * 软件内容仍以 S3 里的 JSON 为准，这里只做索引和账目。
+ */
+import { DatabaseSync } from "node:sqlite";
+import { config } from "./config.ts";
+
+export const SCHEMA_VERSION = 1;
+
+export const db = new DatabaseSync(config.dbFile);
+
+db.exec("PRAGMA journal_mode = WAL");
+db.exec("PRAGMA foreign_keys = ON");
+db.exec("PRAGMA busy_timeout = 5000");
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  username       TEXT NOT NULL,
+  username_lower TEXT NOT NULL UNIQUE,
+  password_hash  TEXT NOT NULL,
+  role           TEXT NOT NULL DEFAULT 'user',
+  status         TEXT NOT NULL DEFAULT 'active',
+  created_at     TEXT NOT NULL,
+  last_login_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id         TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  ip         TEXT,
+  ua         TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS storages (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id         INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  name             TEXT NOT NULL,
+  endpoint         TEXT NOT NULL,
+  region           TEXT NOT NULL DEFAULT 'us-east-1',
+  bucket           TEXT NOT NULL,
+  access_key       TEXT NOT NULL,
+  secret_enc       TEXT NOT NULL,
+  secret_iv        TEXT NOT NULL,
+  prefix           TEXT NOT NULL DEFAULT '',
+  public_url       TEXT NOT NULL DEFAULT '',
+  is_public        INTEGER NOT NULL DEFAULT 0,
+  force_path_style INTEGER NOT NULL DEFAULT 1,
+  created_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_storages_owner ON storages(owner_id);
+
+CREATE TABLE IF NOT EXISTS user_settings (
+  user_id            INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  default_storage_id INTEGER REFERENCES storages(id) ON DELETE SET NULL
+);
+
+-- user_id = 0 表示该库的默认配额
+CREATE TABLE IF NOT EXISTS quotas (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  storage_id  INTEGER NOT NULL REFERENCES storages(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL DEFAULT 0,
+  quota_bytes INTEGER NOT NULL,
+  UNIQUE(storage_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS usage (
+  storage_id INTEGER NOT NULL REFERENCES storages(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL,
+  used_bytes INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT,
+  PRIMARY KEY (storage_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS upload_reservations (
+  id         TEXT PRIMARY KEY,
+  user_id    INTEGER NOT NULL,
+  storage_id INTEGER NOT NULL REFERENCES storages(id) ON DELETE CASCADE,
+  bytes      INTEGER NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_res_storage ON upload_reservations(storage_id, user_id);
+
+CREATE TABLE IF NOT EXISTS software_index (
+  storage_id INTEGER NOT NULL REFERENCES storages(id) ON DELETE CASCADE,
+  soft_id    TEXT NOT NULL,
+  app_key    TEXT NOT NULL UNIQUE,
+  name       TEXT NOT NULL DEFAULT '',
+  version    TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (storage_id, soft_id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  at          TEXT NOT NULL,
+  actor_id    INTEGER,
+  actor_name  TEXT,
+  action      TEXT NOT NULL,
+  target_type TEXT,
+  target_id   TEXT,
+  ip          TEXT,
+  detail      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_logs(at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_logs(actor_id, at DESC);
+`;
+
+export function migrate(): number {
+  const row = db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
+  const from = Number(row?.user_version ?? 0);
+  if (from > SCHEMA_VERSION) {
+    throw new Error(
+      `数据库结构版本 v${from} 高于程序支持的 v${SCHEMA_VERSION}，请升级程序后再启动`,
+    );
+  }
+  if (from < SCHEMA_VERSION) {
+    db.exec(SCHEMA);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  }
+  return from;
+}
+
+export function nowIso(): string {
+  return new Date().toISOString();
+}
+
+export function withTx<T>(fn: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      /* ignore */
+    }
+    throw err;
+  }
+}

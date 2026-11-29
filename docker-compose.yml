@@ -1,0 +1,20 @@
+services:
+  update-master:
+    image: ghcr.io/aq25-c/update-master:0.1.0
+    container_name: update-master
+    restart: unless-stopped
+    ports:
+      - "8877:8877"
+    environment:
+      PORT: "8877"
+      # 站点对外地址，决定 Cookie 是否加 Secure；https 部署必须填
+      PUBLIC_URL: "https://update.example.com"
+      ADMIN_USERNAME: "admin"
+      # 首次启动用这个密码创建管理员；之后改密码在后台改，删掉这行也行
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?请设置 ADMIN_PASSWORD}"
+      # 加密存储 SecretKey 的主密钥，换掉会导致已存的密钥无法解密
+      MASTER_KEY: "${MASTER_KEY:?请设置 MASTER_KEY}"
+      DEFAULT_QUOTA_BYTES: "1073741824"
+      MAX_FILE_BYTES: "2147483648"
+    volumes:
+      - ./data:/data

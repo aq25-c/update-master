@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>程序更新大师</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚀</text></svg>">
+</head>
+<body>
+
+<!-- 登录 / 注册 -->
+<section id="auth" class="auth">
+  <div class="auth-brand">
+    <div class="auth-logo"><span class="dot" data-icon="logo"></span> 程序更新大师</div>
+    <div>
+      <h1>把更新包<br>发出去，就这么简单</h1>
+      <p>多存储后端、公共库配额、一个接口给客户端全部更新信息。</p>
+    </div>
+    <ul class="auth-points">
+      <li>自己的 S3 / OSS / MinIO，密钥加密保存</li>
+      <li>公共库按人分配空间，超额自动拦截</li>
+      <li>客户端一次请求拿到版本与下载地址</li>
+    </ul>
+  </div>
+  <div class="auth-panel">
+    <div class="auth-card">
+      <h2 id="auth-title">登录</h2>
+      <p class="sub" id="auth-sub">用你的账号继续</p>
+      <div class="tabs">
+        <button id="tab-login" class="on">登录</button>
+        <button id="tab-register">注册</button>
+      </div>
+      <form id="auth-form" autocomplete="on">
+        <div class="field">
+          <label for="username">用户名</label>
+          <input id="username" name="username" autocomplete="username" placeholder="3–20 位，字母数字或中文" required>
+        </div>
+        <div class="field">
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="至少 8 位" required>
+        </div>
+        <button class="btn btn-primary btn-block" id="auth-submit" type="submit">登录</button>
+        <p class="hint" id="auth-error" style="color:var(--danger); margin-top:10px; display:none;"></p>
+      </form>
+    </div>
+  </div>
+</section>
+
+<!-- 主界面 -->
+<section id="app" class="app hidden">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><span class="logo" data-icon="logo"></span> 程序更新大师</div>
+    <div class="side-label">我的库</div>
+    <div class="side-list" id="store-list"></div>
+    <div style="padding:8px 12px 12px;">
+      <button class="btn btn-block btn-sm" id="btn-add-store">＋ 新建库</button>
+    </div>
+    <div class="side-foot">
+      <div class="avatar" id="avatar">?</div>
+      <div class="who"><b id="who-name">-</b><span id="who-role">-</span></div>
+      <button class="btn btn-ghost btn-sm" id="btn-menu">⋯</button>
+    </div>
+    <div class="menu hidden" id="user-menu">
+      <button id="menu-theme">切换深色 / 浅色</button>
+      <button id="menu-users">用户管理</button>
+      <button id="menu-logout" style="color:var(--danger)">退出登录</button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <div class="topbar">
+      <button class="btn btn-ghost btn-sm" id="btn-sidebar" style="display:none">☰</button>
+      <h2 id="page-title">概览</h2>
+      <div class="spacer"></div>
+      <span class="chip" id="quota-chip"><span class="dot"></span> 配额加载中</span>
+    </div>
+    <div class="content" id="content"></div>
+  </div>
+</section>
+
+<!-- 库表单弹窗 -->
+<div class="overlay" id="store-modal">
+  <div class="modal">
+    <header><h3 id="store-modal-title">新建库</h3><button class="x" data-close>✕</button></header>
+    <form id="store-form">
+      <div class="body">
+        <div class="row2">
+          <div class="field">
+            <label>库名称</label>
+            <input name="name" placeholder="例如：我的阿里云 OSS" required maxlength="40">
+          </div>
+          <div class="field">
+            <label>路径前缀（可选）</label>
+            <input name="prefix" placeholder="例如：updates">
+          </div>
+        </div>
+        <div class="field">
+          <label>Endpoint</label>
+          <input name="endpoint" placeholder="https://oss-cn-hangzhou.aliyuncs.com" required>
+          <div class="hint">S3 兼容地址，带 http:// 或 https://</div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>Region</label>
+            <input name="region" placeholder="us-east-1">
+          </div>
+          <div class="field">
+            <label>Bucket</label>
+            <input name="bucket" placeholder="my-bucket" required>
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>AccessKey</label>
+            <input name="accessKey" required autocomplete="off">
+          </div>
+          <div class="field">
+            <label>SecretKey</label>
+            <input name="secretKey" type="password" required autocomplete="new-password">
+            <div class="hint">加密保存，保存后不再显示</div>
+          </div>
+        </div>
+        <div class="field">
+          <label>公开访问地址（可选）</label>
+          <input name="publicUrl" placeholder="https://cdn.example.com">
+          <div class="hint">客户端下载用的域名，留空则用 Endpoint/Bucket 拼</div>
+        </div>
+        <label style="display:flex; gap:8px; align-items:center; font-size:13px; color:var(--text-2)">
+          <input type="checkbox" name="forcePathStyle" checked> 使用 Path-Style（MinIO、自建 S3 一般要开）
+        </label>
+        <div id="store-error" class="hint" style="color:var(--danger); display:none;"></div>
+      </div>
+      <footer>
+        <button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="submit" class="btn btn-primary" id="store-save">保存</button>
+      </footer>
+    </form>
+  </div>
+</div>
+
+<!-- 通用确认 -->
+<div class="overlay" id="confirm-modal">
+  <div class="modal" style="max-width:420px">
+    <header><h3 id="confirm-title">确认</h3><button class="x" data-close>✕</button></header>
+    <div class="body"><p id="confirm-text" style="margin:6px 0 10px; color:var(--text-2)"></p></div>
+    <footer>
+      <button class="btn btn-ghost" data-close>取消</button>
+      <button class="btn btn-danger" id="confirm-yes">确认</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 用户管理 -->
+<div class="overlay" id="users-modal">
+  <div class="modal wide">
+    <header><h3>用户管理</h3><button class="x" data-close>✕</button></header>
+    <div class="body" id="users-body"></div>
+    <footer><button class="btn btn-ghost" data-close>关闭</button></footer>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<script src="/app.js"></script>
+</body>
+</html>

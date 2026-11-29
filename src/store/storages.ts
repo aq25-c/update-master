@@ -1,0 +1,296 @@
+/**
+ * 库（S3 连接）：公共库 + 用户私有库。
+ * SecretKey 加密存储，接口只回掩码。
+ */
+import { db, nowIso } from "../db.ts";
+import { config } from "../config.ts";
+import { decryptSecret, encryptSecret, maskSecret } from "../crypto.ts";
+import { badRequest, conflict, forbidden, notFound } from "../http.ts";
+import { S3Client } from "./s3.ts";
+
+export type StorageRow = {
+  id: number;
+  owner_id: number | null;
+  name: string;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  access_key: string;
+  secret_enc: string;
+  secret_iv: string;
+  prefix: string;
+  public_url: string;
+  is_public: number;
+  force_path_style: number;
+  created_at: string;
+};
+
+export type StorageInput = {
+  name: string;
+  endpoint: string;
+  region?: string;
+  bucket: string;
+  accessKey: string;
+  secretKey: string;
+  prefix?: string;
+  publicUrl?: string;
+  forcePathStyle?: boolean;
+};
+
+function trimSlash(v: string): string {
+  return v.replace(/\/+$/, "");
+}
+
+export function normalizeEndpoint(raw: string): string {
+  const value = trimSlash(raw.trim());
+  if (!/^https?:\/\//i.test(value)) throw badRequest("Endpoint 必须以 http:// 或 https:// 开头");
+  const url = new URL(value);
+  if (config.publicUrl.startsWith("https://") && url.protocol !== "https:") {
+    throw badRequest("站点是 HTTPS，存储地址也必须用 HTTPS");
+  }
+  return value;
+}
+
+export function sanitizePrefix(raw: string | undefined): string {
+  const value = (raw ?? "").trim().replace(/^\/+|\/+$/g, "");
+  if (!value) return "";
+  if (value.includes("..")) throw badRequest("路径前缀不合法");
+  return value;
+}
+
+export function listStorages(userId: number): Array<StorageRow & { usedBytes: number; quotaBytes: number }> {
+  const rows = db
+    .prepare(
+      `SELECT * FROM storages
+       WHERE is_public = 1 OR owner_id = ?
+       ORDER BY is_public DESC, id ASC`,
+    )
+    .all(userId) as StorageRow[];
+  return rows.map((row) => {
+    const quotaBytes = quotaFor(row.id, userId);
+    const used = db
+      .prepare("SELECT used_bytes FROM usage WHERE storage_id = ? AND user_id = ?")
+      .get(row.id, userId) as { used_bytes: number } | undefined;
+    return { ...row, quotaBytes, usedBytes: Number(used?.used_bytes ?? 0) };
+  });
+}
+
+export function quotaFor(storageId: number, userId: number): number {
+  const own = db
+    .prepare("SELECT quota_bytes FROM quotas WHERE storage_id = ? AND user_id = ?")
+    .get(storageId, userId) as { quota_bytes: number } | undefined;
+  if (own) return Number(own.quota_bytes);
+  const def = db
+    .prepare("SELECT quota_bytes FROM quotas WHERE storage_id = ? AND user_id = 0")
+    .get(storageId) as { quota_bytes: number } | undefined;
+  return Number(def?.quota_bytes ?? config.defaultQuotaBytes);
+}
+
+export function getStorage(id: number): StorageRow | null {
+  const row = db.prepare("SELECT * FROM storages WHERE id = ?").get(id) as StorageRow | undefined;
+  return row ?? null;
+}
+
+export function getStorageOrThrow(id: number): StorageRow {
+  const row = getStorage(id);
+  if (!row) throw notFound("库不存在", "STORAGE_NOT_FOUND");
+  return row;
+}
+
+export function canUse(row: StorageRow, userId: number): boolean {
+  return row.is_public === 1 || row.owner_id === userId;
+}
+
+export function requireStorageAccess(id: number, userId: number, write: boolean): StorageRow {
+  const row = getStorageOrThrow(id);
+  if (!canUse(row, userId)) throw forbidden("无权访问这个库");
+  if (write && row.is_public === 1 && row.owner_id !== userId) {
+    // 公共库只有管理员能改配置；普通用户只能读写里面的文件
+    throw forbidden("公共库配置只有管理员能修改", "STORAGE_READONLY");
+  }
+  return row;
+}
+
+export function createStorage(ownerId: number | null, input: StorageInput, isPublic = false): StorageRow {
+  if (isPublic && ownerId !== null) throw forbidden("只有管理员能创建公共库");
+  const name = input.name.trim();
+  if (name.length < 1 || name.length > 40) throw badRequest("库名称 1–40 个字");
+  const endpoint = normalizeEndpoint(input.endpoint);
+  const bucket = input.bucket.trim();
+  if (!bucket) throw badRequest("Bucket 不能为空");
+  if (!input.accessKey.trim()) throw badRequest("AccessKey 不能为空");
+  if (!input.secretKey) throw badRequest("SecretKey 不能为空");
+  const { enc, iv } = encryptSecret(input.secretKey, config.masterKey);
+  const info = db
+    .prepare(
+      `INSERT INTO storages
+       (owner_id, name, endpoint, region, bucket, access_key, secret_enc, secret_iv,
+        prefix, public_url, is_public, force_path_style, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      ownerId,
+      name,
+      endpoint,
+      input.region?.trim() || "us-east-1",
+      bucket,
+      input.accessKey.trim(),
+      enc,
+      iv,
+      sanitizePrefix(input.prefix),
+      trimSlash(input.publicUrl?.trim() || `${endpoint}/${bucket}`),
+      isPublic ? 1 : 0,
+      input.forcePathStyle === false ? 0 : 1,
+      nowIso(),
+    );
+  const id = Number(info.lastInsertRowid);
+  if (isPublic) {
+    db.prepare(
+      "INSERT OR IGNORE INTO quotas (storage_id, user_id, quota_bytes) VALUES (?, 0, ?)",
+    ).run(id, config.defaultQuotaBytes);
+  }
+  return getStorageOrThrow(id);
+}
+
+export function updateStorage(id: number, input: Partial<StorageInput>): StorageRow {
+  const row = getStorageOrThrow(id);
+  const sets: string[] = [];
+  const args: Array<string | number> = [];
+  if (input.name !== undefined) {
+    const name = input.name.trim();
+    if (!name) throw badRequest("库名称不能为空");
+    sets.push("name = ?");
+    args.push(name);
+  }
+  if (input.endpoint !== undefined) {
+    sets.push("endpoint = ?");
+    args.push(normalizeEndpoint(input.endpoint));
+  }
+  if (input.region !== undefined) {
+    sets.push("region = ?");
+    args.push(input.region.trim() || "us-east-1");
+  }
+  if (input.bucket !== undefined) {
+    if (!input.bucket.trim()) throw badRequest("Bucket 不能为空");
+    sets.push("bucket = ?");
+    args.push(input.bucket.trim());
+  }
+  if (input.accessKey !== undefined) {
+    if (!input.accessKey.trim()) throw badRequest("AccessKey 不能为空");
+    sets.push("access_key = ?");
+    args.push(input.accessKey.trim());
+  }
+  if (input.secretKey) {
+    const { enc, iv } = encryptSecret(input.secretKey, config.masterKey);
+    sets.push("secret_enc = ?", "secret_iv = ?");
+    args.push(enc, iv);
+  }
+  if (input.prefix !== undefined) {
+    sets.push("prefix = ?");
+    args.push(sanitizePrefix(input.prefix));
+  }
+  if (input.publicUrl !== undefined) {
+    sets.push("public_url = ?");
+    args.push(trimSlash(input.publicUrl.trim()));
+  }
+  if (input.forcePathStyle !== undefined) {
+    sets.push("force_path_style = ?");
+    args.push(input.forcePathStyle ? 1 : 0);
+  }
+  if (sets.length === 0) return row;
+  db.prepare(`UPDATE storages SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
+  return getStorageOrThrow(id);
+}
+
+export function deleteStorage(id: number): void {
+  const row = getStorageOrThrow(id);
+  if (row.is_public === 1) throw forbidden("公共库不能删除", "PUBLIC_STORAGE");
+  const used = db
+    .prepare("SELECT COUNT(*) AS n FROM software_index WHERE storage_id = ?")
+    .get(id) as { n: number };
+  if (Number(used.n) > 0) throw conflict("库里还有软件，先删掉或迁移后再删库", "STORAGE_IN_USE");
+  db.prepare("DELETE FROM storages WHERE id = ?").run(id);
+}
+
+export function setDefaultStorage(userId: number, storageId: number | null): void {
+  if (storageId !== null) {
+    const row = getStorageOrThrow(storageId);
+    if (!canUse(row, userId)) throw forbidden("无权使用这个库");
+  }
+  db.prepare(
+    `INSERT INTO user_settings (user_id, default_storage_id) VALUES (?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET default_storage_id = excluded.default_storage_id`,
+  ).run(userId, storageId);
+}
+
+export function getDefaultStorageId(userId: number): number | null {
+  const row = db
+    .prepare("SELECT default_storage_id FROM user_settings WHERE user_id = ?")
+    .get(userId) as { default_storage_id: number | null } | undefined;
+  return row?.default_storage_id ?? null;
+}
+
+export function s3For(row: StorageRow): S3Client {
+  return new S3Client({
+    endpoint: row.endpoint,
+    region: row.region,
+    bucket: row.bucket,
+    accessKey: row.access_key,
+    secretKey: decryptSecret(row.secret_enc, row.secret_iv, config.masterKey),
+    prefix: row.prefix,
+    forcePathStyle: row.force_path_style === 1,
+  });
+}
+
+export function storageView(row: StorageRow, userId: number) {
+  const quotaBytes = quotaFor(row.id, userId);
+  const used = db
+    .prepare("SELECT used_bytes FROM usage WHERE storage_id = ? AND user_id = ?")
+    .get(row.id, userId) as { used_bytes: number } | undefined;
+  const usedBytes = Number(used?.used_bytes ?? 0);
+  return {
+    id: row.id,
+    name: row.name,
+    endpoint: row.endpoint,
+    region: row.region,
+    bucket: row.bucket,
+    accessKey: row.access_key,
+    secretKey: "****",
+    prefix: row.prefix,
+    publicUrl: row.public_url,
+    isPublic: row.is_public === 1,
+    forcePathStyle: row.force_path_style === 1,
+    ownerId: row.owner_id,
+    createdAt: row.created_at,
+    quota: {
+      quotaBytes,
+      usedBytes,
+      percent: quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0,
+    },
+  };
+}
+
+/** 首次启动：把环境变量里的单桶配置导入成公共库 */
+export function ensureLegacyStorage(): void {
+  const legacy = config.legacyS3;
+  if (!legacy.endpoint || !legacy.bucket || !legacy.accessKey || !legacy.secretKey) return;
+  const exists = db
+    .prepare("SELECT id FROM storages WHERE is_public = 1 AND endpoint = ? AND bucket = ?")
+    .get(legacy.endpoint, legacy.bucket) as { id: number } | undefined;
+  if (exists) return;
+  createStorage(
+    null,
+    {
+      name: "默认公共库",
+      endpoint: legacy.endpoint,
+      region: legacy.region,
+      bucket: legacy.bucket,
+      accessKey: legacy.accessKey,
+      secretKey: legacy.secretKey,
+      prefix: legacy.prefix,
+      publicUrl: legacy.publicUrl,
+      forcePathStyle: legacy.forcePathStyle,
+    },
+    true,
+  );
+}
