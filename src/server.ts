@@ -33,7 +33,7 @@ import { registerPublicRoutes } from "./routes/public.ts";
 import { registerSoftwareRoutes } from "./routes/software.ts";
 import { registerStatsRoutes } from "./routes/stats.ts";
 
-export const SERVER_VERSION = "0.8.0";
+export const SERVER_VERSION = "0.9.0";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -78,6 +78,10 @@ function securityHeaders(res: ServerResponse): void {
 }
 
 function writeReply(res: ServerResponse, reply: Reply): void {
+  if (reply.kind === "stream") {
+    res.statusCode = reply.status;
+    return;
+  }
   if (reply.kind === "json") {
     res.statusCode = reply.status;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -229,7 +233,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       params,
       query: url.searchParams,
       ip,
-      body: req.method === "GET" || req.method === "HEAD" ? {} : await readJsonBody(req),
+      body: req.method === "GET" || req.method === "HEAD" || route.rawBody ? {} : await readJsonBody(req),
       cookies,
     };
 

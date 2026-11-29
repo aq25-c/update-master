@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const db = new DatabaseSync(config.dbFile);
 
@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS storages (
   prefix           TEXT NOT NULL DEFAULT '',
   public_url       TEXT NOT NULL DEFAULT '',
   is_public        INTEGER NOT NULL DEFAULT 0,
+  kind             TEXT NOT NULL DEFAULT 's3',
+  max_bytes        INTEGER,
   force_path_style INTEGER NOT NULL DEFAULT 1,
   created_at       TEXT NOT NULL
 );
@@ -169,6 +171,7 @@ export function migrate(): number {
     ensureSoftwareOwnerColumn();
     ensureVersionStorageColumn();
     ensureGrantQuotaColumn();
+    ensureStorageKindColumns();
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
   return from;
@@ -208,6 +211,17 @@ function ensureGrantQuotaColumn(): void {
   const cols = db.prepare("PRAGMA table_info(storage_grants)").all() as Array<{ name: string }>;
   if (!cols.some((c) => c.name === "quota_bytes")) {
     db.exec("ALTER TABLE storage_grants ADD COLUMN quota_bytes INTEGER");
+  }
+}
+
+/** v8：库分本地库 / 网络库，本地库有容量上限 */
+function ensureStorageKindColumns(): void {
+  const cols = db.prepare("PRAGMA table_info(storages)").all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "kind")) {
+    db.exec("ALTER TABLE storages ADD COLUMN kind TEXT NOT NULL DEFAULT 's3'");
+  }
+  if (!cols.some((c) => c.name === "max_bytes")) {
+    db.exec("ALTER TABLE storages ADD COLUMN max_bytes INTEGER");
   }
 }
 

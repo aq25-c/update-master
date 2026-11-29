@@ -6,6 +6,20 @@
 - 前端原生 JS 单页，无构建步骤
 - 镜像：`ghcr.io/aq25-c/update-master:<版本>`
 
+## 本地库（服务器磁盘）
+
+「新建库」里可以选类型：
+
+- **网络库（S3 兼容）**：原来的方式，浏览器直传对象存储
+- **本地库**：文件存在服务器 `DATA_DIR/local/<库标识>/` 下，目录名就是库编码（如 `lib-2x2vf8`）
+
+本地库的限制：
+
+- 只有管理员能创建（开放注册 + 服务器磁盘风险太大）
+- 创建/编辑时可以设**最大容量**（GB），超过就拒绝上传，提示剩余空间
+- 上传走服务端直传接口 `/api/v1/local-upload/<token>`，下载走 `/api/v1/download/<token>`（会记一次下载）
+- 删除本地库会连同目录一起删掉
+
 ## 存储授权与换库
 
 - 侧栏分「软件管理」「存储管理」两个入口
@@ -137,6 +151,7 @@ docker compose up -d
 | `ADMIN_PASSWORD` | 随机 | 首次启动创建的管理员密码 |
 | `DEFAULT_QUOTA_BYTES` | 1GB | 公共库默认配额 |
 | `MAX_FILE_BYTES` | 2GB | 单文件上限 |
+| `LOCAL_MAX_BYTES` | 5GB | 本地库默认容量（建库时也会填） |
 | `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` | 空 | 老系统兼容：首次启动导入为公共库 |
 | `RATE_LIMIT_DISABLED` | 0 | 仅测试用，1 关闭限流 |
 

@@ -23,7 +23,8 @@ export type Ctx = {
 export type Reply =
   | { kind: "json"; status: number; body: unknown }
   | { kind: "raw"; status: number; body: string | Buffer; contentType: string; headers?: Record<string, string> }
-  | { kind: "empty"; status: number };
+  | { kind: "empty"; status: number }
+  | { kind: "stream"; status: number };
 
 export type Handler = (ctx: Ctx) => Reply | Promise<Reply>;
 
@@ -34,6 +35,8 @@ export type Route = {
   handler: Handler;
   /** 每分钟最大请求数（同一 IP + 路由） */
   limit?: number;
+  /** 原始请求体（本地库直传），跳过 JSON 解析 */
+  rawBody?: boolean;
 };
 
 export class HttpError extends Error {

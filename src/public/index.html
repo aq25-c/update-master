@@ -182,9 +182,22 @@
             <input name="name" placeholder="例如：我的阿里云 OSS" required maxlength="40">
           </div>
           <div class="field">
-            <label>路径前缀（可选）</label>
-            <input name="prefix" placeholder="例如：updates">
+            <label>库类型</label>
+            <select name="kind" id="store-kind">
+              <option value="s3">网络库（S3 兼容）</option>
+              <option value="local" id="store-kind-local">本地库（服务器磁盘）</option>
+            </select>
           </div>
+        </div>
+        <div class="field" id="store-local-row" style="display:none">
+          <label>本地库最大容量（GB）</label>
+          <input name="maxBytesGb" type="number" min="0.001" step="any" value="5">
+          <div class="hint">本地库存在服务器磁盘的 local/库标识/ 下，超过容量会拒绝上传</div>
+        </div>
+        <div id="store-s3-fields">
+        <div class="field">
+          <label>路径前缀（可选）</label>
+          <input name="prefix" placeholder="例如：updates">
         </div>
         <div class="field">
           <label>Endpoint</label>
@@ -220,6 +233,7 @@
         <label style="display:flex; gap:8px; align-items:center; font-size:13px; color:var(--text-2)">
           <input type="checkbox" name="forcePathStyle" checked> 使用 Path-Style（MinIO、自建 S3 一般要开）
         </label>
+        </div>
         <label id="store-public-row" style="display:none; gap:8px; align-items:center; font-size:13px; color:var(--text-2); margin-top:8px">
           <input type="checkbox" name="isPublic"> 设为公共库（所有注册用户可用，按配额分配）
         </label>

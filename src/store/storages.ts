@@ -6,6 +6,8 @@ import { db, nowIso } from "../db.ts";
 import { config } from "../config.ts";
 import { decryptSecret, encryptSecret, maskSecret } from "../crypto.ts";
 import { badRequest, conflict, forbidden, notFound } from "../http.ts";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { S3Client } from "./s3.ts";
 import { quotaSummary } from "./quota.ts";
 
@@ -24,6 +26,8 @@ export type StorageRow = {
   public_url: string;
   is_public: number;
   force_path_style: number;
+  kind: "s3" | "local";
+  max_bytes: number | null;
   created_at: string;
 };
 
@@ -37,6 +41,8 @@ export type StorageInput = {
   prefix?: string;
   publicUrl?: string;
   forcePathStyle?: boolean;
+  kind?: "s3" | "local";
+  maxBytes?: number | null;
 };
 
 function trimSlash(v: string): string {
@@ -185,36 +191,67 @@ export function createStorage(ownerId: number | null, input: StorageInput, isPub
   if (isPublic && ownerId !== null) throw forbidden("只有管理员能创建公共库");
   const name = input.name.trim();
   if (name.length < 1 || name.length > 40) throw badRequest("库名称 1–40 个字");
-  const endpoint = normalizeEndpoint(input.endpoint);
-  const bucket = input.bucket.trim();
-  if (!bucket) throw badRequest("Bucket 不能为空");
-  if (!input.accessKey.trim()) throw badRequest("AccessKey 不能为空");
-  if (!input.secretKey) throw badRequest("SecretKey 不能为空");
-  const { enc, iv } = encryptSecret(input.secretKey, config.masterKey);
+  const kind = input.kind === "local" ? "local" : "s3";
+  if (kind === "local" && ownerId === null) throw badRequest("本地库必须有归属用户");
+  if (kind === "local" && isPublic) throw badRequest("本地库不能设为公共库");
+
+  let endpoint: string;
+  let bucket: string;
+  let accessKey = "";
+  let enc = "";
+  let iv = "";
+  let publicUrl = "";
+
+  if (kind === "local") {
+    endpoint = "local://";
+    bucket = "local";
+    const max = input.maxBytes === undefined || input.maxBytes === null ? config.localDefaultMax : Number(input.maxBytes);
+    if (!Number.isFinite(max) || max < 1024 * 1024) throw badRequest("本地库容量至少 1MB");
+    if (max > 1024 * 1024 * 1024 * 1024) throw badRequest("本地库容量不能超过 1TB");
+    input.maxBytes = max;
+  } else {
+    endpoint = normalizeEndpoint(input.endpoint);
+    bucket = input.bucket.trim();
+    if (!bucket) throw badRequest("Bucket 不能为空");
+    if (!input.accessKey.trim()) throw badRequest("AccessKey 不能为空");
+    if (!input.secretKey) throw badRequest("SecretKey 不能为空");
+    const secret = encryptSecret(input.secretKey, config.masterKey);
+    accessKey = input.accessKey.trim();
+    enc = secret.enc;
+    iv = secret.iv;
+    publicUrl = trimSlash(input.publicUrl?.trim() || `${endpoint}/${bucket}`);
+  }
+
+  const slug = generateSlug();
   const info = db
     .prepare(
       `INSERT INTO storages
        (slug, owner_id, name, endpoint, region, bucket, access_key, secret_enc, secret_iv,
-        prefix, public_url, is_public, force_path_style, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        prefix, public_url, is_public, force_path_style, kind, max_bytes, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
-      generateSlug(),
+      slug,
       ownerId,
       name,
       endpoint,
       input.region?.trim() || "us-east-1",
       bucket,
-      input.accessKey.trim(),
+      accessKey,
       enc,
       iv,
       sanitizePrefix(input.prefix),
-      trimSlash(input.publicUrl?.trim() || `${endpoint}/${bucket}`),
+      publicUrl,
       isPublic ? 1 : 0,
       input.forcePathStyle === false ? 0 : 1,
+      kind,
+      kind === "local" ? Number(input.maxBytes) : null,
       nowIso(),
     );
   const id = Number(info.lastInsertRowid);
+  if (kind === "local") {
+    mkdirSync(join(config.localRoot, slug), { recursive: true });
+  }
   if (isPublic) {
     db.prepare(
       "INSERT OR IGNORE INTO quotas (storage_id, user_id, quota_bytes) VALUES (?, 0, ?)",
@@ -268,12 +305,19 @@ export function updateStorage(id: number, input: Partial<StorageInput>): Storage
     sets.push("force_path_style = ?");
     args.push(input.forcePathStyle ? 1 : 0);
   }
+  if (input.maxBytes !== undefined && row.kind === "local") {
+    const max = Number(input.maxBytes);
+    if (!Number.isFinite(max) || max < 1024 * 1024) throw badRequest("本地库容量至少 1MB");
+    if (max > 1024 * 1024 * 1024 * 1024) throw badRequest("本地库容量不能超过 1TB");
+    sets.push("max_bytes = ?");
+    args.push(max);
+  }
   if (sets.length === 0) return row;
   db.prepare(`UPDATE storages SET ${sets.join(", ")} WHERE id = ?`).run(...args, id);
   return getStorageOrThrow(id);
 }
 
-export function deleteStorage(id: number): void {
+export async function deleteStorage(id: number): Promise<void> {
   const row = getStorageOrThrow(id);
   if (row.is_public === 1) throw forbidden("公共库不能删除", "PUBLIC_STORAGE");
   const used = db
@@ -281,6 +325,14 @@ export function deleteStorage(id: number): void {
     .get(id) as { n: number };
   if (Number(used.n) > 0) throw conflict("库里还有软件，先删掉或迁移后再删库", "STORAGE_IN_USE");
   db.prepare("DELETE FROM storages WHERE id = ?").run(id);
+  if (row.kind === "local") {
+    try {
+      const { rmSync } = await import("node:fs");
+      rmSync(join(config.localRoot, row.slug), { recursive: true, force: true });
+    } catch {
+      /* 目录删不掉不影响记录 */
+    }
+  }
 }
 
 export function setDefaultStorage(userId: number, storageId: number | null): void {
@@ -329,6 +381,8 @@ export function storageView(row: StorageRow, userId: number) {
     prefix: row.prefix,
     publicUrl: row.public_url,
     isPublic: row.is_public === 1,
+    kind: row.kind ?? "s3",
+    maxBytes: row.max_bytes,
     access: storageAccess(userId, row),
     forcePathStyle: row.force_path_style === 1,
     ownerId: row.owner_id,

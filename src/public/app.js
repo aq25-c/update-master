@@ -126,7 +126,7 @@ async function copyText(text, okMessage = "已复制") {
 }
 
 function storeLabel(s) {
-  const suffix = s.isPublic && !/公共/.test(s.name) ? "（公共）" : "";
+  const suffix = s.kind === "local" ? "（本地）" : s.isPublic && !/公共/.test(s.name) ? "（公共）" : "";
   return `${s.name}${suffix}`;
 }
 
@@ -865,7 +865,7 @@ function renderStoragePage() {
     return `<tr>
       <td>${esc(s.name)}<div class="sub">${esc(s.slug)}</div></td>
       <td>${esc(s.bucket)}</td>
-      <td><span class="badge ${s.isPublic ? "pub" : ""}">${s.isPublic ? "公共" : access}</span></td>
+      <td><span class="badge ${s.isPublic ? "pub" : ""}">${s.kind === "local" ? "本地" : s.isPublic ? "公共" : access}</span></td>
       <td class="mono">${s.quota?.unlimited ? "不限" : `${fmtBytes(s.quota?.usedBytes || 0)} / ${fmtBytes(s.quota?.quotaBytes || 0)}`}</td>
       <td style="white-space:nowrap">
         <button class="btn btn-sm" data-test="${s.id}">测试</button>
@@ -1053,6 +1053,25 @@ function openStoreModal(store = null) {
   $("#store-error").style.display = "none";
   const publicRow = $("#store-public-row");
   publicRow.style.display = !store && state.user?.role === "owner" ? "flex" : "none";
+
+  const kindSel = $("#store-kind");
+  $("#store-kind-local").style.display = state.user?.role === "owner" ? "" : "none";
+  kindSel.value = store?.kind || "s3";
+  const syncKind = () => {
+    const local = kindSel.value === "local";
+    $("#store-local-row").style.display = local ? "" : "none";
+    $("#store-s3-fields").style.display = local ? "none" : "";
+    form.endpoint.required = !local;
+    form.bucket.required = !local;
+    form.accessKey.required = !local;
+    form.secretKey.required = !local && !store;
+    form.name.placeholder = local ? "例如：本地发布库" : "例如：我的阿里云 OSS";
+    publicRow.style.display = !local && !store && state.user?.role === "owner" ? "flex" : "none";
+  };
+  kindSel.onchange = syncKind;
+  form.maxBytesGb.value = store?.maxBytes ? (store.maxBytes / 1024 / 1024 / 1024).toFixed(2) : "5";
+  syncKind();
+
   if (store) {
     form.name.value = store.name;
     form.endpoint.value = store.endpoint;
@@ -1078,8 +1097,10 @@ async function submitStore(event) {
   const form = $("#store-form");
   const errBox = $("#store-error");
   const btn = $("#store-save");
+  const kind = form.kind.value === "local" ? "local" : "s3";
   const payload = {
     name: form.name.value.trim(),
+    kind,
     endpoint: form.endpoint.value.trim(),
     region: form.region.value.trim() || "us-east-1",
     bucket: form.bucket.value.trim(),
@@ -1091,6 +1112,14 @@ async function submitStore(event) {
   };
   if (!payload.secretKey) delete payload.secretKey;
   if (!state.editingStore && state.user?.role === "owner") payload.isPublic = form.isPublic.checked;
+  if (kind === "local") {
+    payload.maxBytes = Math.round(Number(form.maxBytesGb.value || 5) * 1024 * 1024 * 1024);
+    delete payload.endpoint;
+    delete payload.bucket;
+    delete payload.accessKey;
+    delete payload.secretKey;
+    delete payload.isPublic;
+  }
   btn.disabled = true;
   btn.textContent = "保存中…";
   errBox.style.display = "none";

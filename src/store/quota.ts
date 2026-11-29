@@ -52,7 +52,9 @@ export function quotaSummary(storage: StorageRow, userId: number): QuotaInfo {
   const reserved = reservedBytes(storage.id, userId);
 
   let quota: number | null;
-  if (storage.owner_id === userId) {
+  if (storage.kind === "local" && storage.owner_id === userId) {
+    quota = storage.max_bytes === null || storage.max_bytes === undefined ? config.localDefaultMax : Number(storage.max_bytes);
+  } else if (storage.owner_id === userId) {
     quota = null;
   } else if (storage.is_public === 1) {
     const own = db

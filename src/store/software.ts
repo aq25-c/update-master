@@ -9,7 +9,8 @@
  */
 import { db, nowIso, withTx } from "../db.ts";
 import { badRequest, conflict, forbidden, notFound } from "../http.ts";
-import { getStorageOrThrow, s3For } from "./storages.ts";
+import { getStorageOrThrow } from "./storages.ts";
+import { blobFor } from "./blob.ts";
 import type { StorageRow } from "./storages.ts";
 
 export type SoftwareRow = {
@@ -169,7 +170,7 @@ export async function createSoftware(
     files: [],
     createdAt: nowIso(),
   };
-  await s3For(storage).put(configKeyOf(id, version), JSON.stringify(config, null, 2), "application/json");
+  await blobFor(storage).put(configKeyOf(id, version), JSON.stringify(config, null, 2), "application/json");
   try {
     withTx(() => {
       db.prepare(
@@ -180,7 +181,7 @@ export async function createSoftware(
       ).run(id, version, configKeyOf(id, version), storage.id, nowIso());
     });
   } catch (err) {
-    await s3For(storage).delete(configKeyOf(id, version)).catch(() => {});
+    await blobFor(storage).delete(configKeyOf(id, version)).catch(() => {});
     throw err;
   }
   return { software: getSoftware(id)!, config };
@@ -210,7 +211,7 @@ export function storageOfVersion(soft: SoftwareRow, version: string): StorageRow
 }
 
 export async function readVersionConfig(storage: StorageRow, softId: string, version: string): Promise<VersionConfig> {
-  const text = await s3For(storage).getText(configKeyOf(softId, version));
+  const text = await blobFor(storage).getText(configKeyOf(softId, version));
   if (text === null) throw notFound("版本配置不存在", "CONFIG_NOT_FOUND");
   try {
     return JSON.parse(text) as VersionConfig;
@@ -220,7 +221,7 @@ export async function readVersionConfig(storage: StorageRow, softId: string, ver
 }
 
 export async function writeVersionConfig(storage: StorageRow, softId: string, config: VersionConfig): Promise<void> {
-  await s3For(storage).put(configKeyOf(softId, config.version), JSON.stringify(config, null, 2), "application/json");
+  await blobFor(storage).put(configKeyOf(softId, config.version), JSON.stringify(config, null, 2), "application/json");
 }
 
 export async function addVersion(
@@ -262,7 +263,7 @@ export async function addVersion(
     files,
     createdAt: nowIso(),
   };
-  await s3For(target).put(configKeyOf(soft.id, version), JSON.stringify(config, null, 2), "application/json");
+  await blobFor(target).put(configKeyOf(soft.id, version), JSON.stringify(config, null, 2), "application/json");
   db.prepare(
     "INSERT INTO software_versions (soft_id, version, config_key, storage_id, copied_from, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   ).run(soft.id, version, configKeyOf(soft.id, version), target.id, copiedFrom, nowIso());
@@ -295,12 +296,12 @@ export async function deleteVersion(
   const storage = getStorageOrThrow(row.storage_id ?? soft.storage_id);
   const config = await readVersionConfig(storage, soft.id, version);
 
-  await s3For(storage).delete(configKeyOf(soft.id, version));
+  await blobFor(storage).delete(configKeyOf(soft.id, version));
   db.prepare("DELETE FROM software_versions WHERE soft_id = ? AND version = ?").run(soft.id, version);
 
   let deletedFiles = 0;
   let freedBytes = 0;
-  const client = s3For(storage);
+  const client = blobFor(storage);
   for (const file of config.files ?? []) {
     if (!file.storageKey) continue;
     if (await referencedElsewhere(soft.id, file.storageKey, version)) continue;
@@ -332,13 +333,13 @@ export async function deleteSoftware(soft: SoftwareRow): Promise<{ deletedObject
   }
   for (const row of versions) {
     const storage = getStorageOrThrow(row.storage_id ?? soft.storage_id);
-    await s3For(storage).delete(configKeyOf(soft.id, row.version)).catch(() => {});
+    await blobFor(storage).delete(configKeyOf(soft.id, row.version)).catch(() => {});
   }
   db.prepare("DELETE FROM software WHERE id = ?").run(soft.id);
 
   let deletedObjects = 0;
   for (const storage of storages.values()) {
-    const client = s3For(storage);
+    const client = blobFor(storage);
     let token: string | undefined;
     do {
       const page = await client.listPage(`UPdate/${soft.id}/`, { maxKeys: 1000, token });
@@ -419,7 +420,7 @@ export async function removeFile(
   await writeVersionConfig(storage, softId, config);
   let objectDeleted = false;
   if (file.storageKey && !(await referencedElsewhere(softId, file.storageKey, version))) {
-    await s3For(storage).delete(file.storageKey);
+    await blobFor(storage).delete(file.storageKey);
     objectDeleted = true;
   }
   return { removed: file, config, objectDeleted };

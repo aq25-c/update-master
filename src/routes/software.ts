@@ -5,7 +5,8 @@
 import { badRequest, bodyInt, bodyStr, clientIp, created, forbidden, notFound, ok } from "../http.ts";
 import type { Ctx, Route } from "../http.ts";
 import { requireUser } from "../auth.ts";
-import { canUse, getStorageOrThrow, s3For } from "../store/storages.ts";
+import { canUse, getStorageOrThrow } from "../store/storages.ts";
+import { blobFor } from "../store/blob.ts";
 import type { StorageRow } from "../store/storages.ts";
 import {
   actualUsageOfOwner,
@@ -337,7 +338,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         reservationId: reservation?.id ?? "",
         storageKey,
         fileName: relPath,
-        url: s3For(store).presignPut(storageKey, 3600),
+        url: blobFor(store).presignPut(storageKey, 3600),
         expiresIn: 3600,
       });
     },
@@ -363,7 +364,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
 
       if (!storageKey.startsWith(`UPdate/${soft.id}/${version}/`)) throw badRequest("存储路径不匹配");
 
-      const head = await s3For(store).head(storageKey);
+      const head = await blobFor(store).head(storageKey);
       if (!head) {
         if (reservationId) release(reservationId, userId);
         throw badRequest("对象还没上传成功，请重试", "OBJECT_MISSING");

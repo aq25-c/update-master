@@ -57,6 +57,10 @@ export const config = {
 
   /** 公共库默认配额（字节），默认 1GB */
   defaultQuotaBytes: num("DEFAULT_QUOTA_BYTES", GIB),
+  /** 本地库根目录（DATA_DIR/local/<库标识>/） */
+  localRoot: join(dataDir, "local"),
+  /** 本地库默认容量上限，默认 5GB */
+  localDefaultMax: num("LOCAL_MAX_BYTES", 5 * GIB),
   /** 单文件上限，默认 2GB */
   maxFileBytes: num("MAX_FILE_BYTES", 2 * GIB),
   /** 预签名下载地址有效期（秒） */

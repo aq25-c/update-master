@@ -6,12 +6,13 @@
  * 桶保持私有：地址按请求现签。
  * 兼容：DB 里找不到软件时，回落到旧的 software-list.json / configs/{id}.json。
  */
-import { clientIp, notFound, ok, raw } from "../http.ts";
+import { badRequest, clientIp, notFound, ok, raw } from "../http.ts";
 import type { Route } from "../http.ts";
 import { config } from "../config.ts";
 import { signPayload, verifyPayload } from "../crypto.ts";
 import { recordDownload } from "../store/stats.ts";
-import { getStorageBySlug, getStorageOrThrow, s3For } from "../store/storages.ts";
+import { getStorageBySlug, getStorageOrThrow } from "../store/storages.ts";
+import { blobFor, createReadStream, localRoot, streamLocalFile, writeLocalStream } from "../store/blob.ts";
 import type { StorageRow } from "../store/storages.ts";
 import { getSoftwareByAppKey, listVersions, readVersionConfig } from "../store/software.ts";
 import type { ConfigFile } from "../store/software.ts";
@@ -38,7 +39,7 @@ function splitAppKey(appKey: string): { slug: string; softId: string } | null {
 async function legacyList(storage: StorageRow): Promise<LegacyEntry[]> {
   const hit = legacyListCache.get(storage.id);
   if (hit && Date.now() - hit.at < TTL) return hit.value;
-  const text = await s3For(storage).getText("software-list.json");
+  const text = await blobFor(storage).getText("software-list.json");
   let value: LegacyEntry[] = [];
   if (text) {
     try {
@@ -91,7 +92,7 @@ async function resolve(appKey: string, requestedVersion?: string | null): Promis
   const entry = list.find((s) => String(s.id) === parts.softId);
   if (!entry) throw notFound("程序不存在或尚未发布", "APP_NOT_FOUND");
   const configKey = entry.configUrl || `configs/${entry.id}.json`;
-  const text = await s3For(storage).getText(configKey);
+  const text = await blobFor(storage).getText(configKey);
   if (text === null) throw notFound("程序配置缺失", "CONFIG_NOT_FOUND");
   let cfg: Record<string, unknown>;
   try {
@@ -131,7 +132,7 @@ function downloadLink(ctx: any, appKey: string, version: string, file: ConfigFil
 }
 
 function publicFile(ctx: any, storage: StorageRow, appKey: string, version: string, file: ConfigFile) {
-  const key = file.storageKey || file.fileName || "";
+  const url = downloadLink(ctx, appKey, version, file);
   return {
     path: file.fileName ?? "",
     name: file.originalFileName ?? file.fileName ?? "",
@@ -139,8 +140,8 @@ function publicFile(ctx: any, storage: StorageRow, appKey: string, version: stri
     md5: file.md5 ?? "",
     selfExtracting: Boolean(file.selfExtracting),
     active: isActive(file),
-    url: downloadLink(ctx, appKey, version, file),
-    directUrl: s3For(storage).presignGet(key, config.presignTtlSec),
+    url,
+    directUrl: storage.kind === "local" ? url : blobFor(storage).presignGet(file.storageKey || file.fileName || "", config.presignTtlSec),
   };
 }
 
@@ -164,6 +165,56 @@ export function registerPublicRoutes(routes: Route[]): void {
         serverTime: new Date().toISOString(),
         expiresIn: config.presignTtlSec,
       });
+    },
+  });
+
+  // 本地库直传：PUT 原始字节
+  routes.push({
+    method: "PUT",
+    pattern: "/api/v1/local-upload/:token",
+    auth: "public",
+    rawBody: true,
+    limit: 600,
+    handler: async (ctx) => {
+      const payload = verifyPayload(ctx.params.token, config.masterKey);
+      if (!payload || payload.t !== "lu" || typeof payload.e !== "number" || payload.e < Date.now()) {
+        throw notFound("上传地址已失效", "UPLOAD_EXPIRED");
+      }
+      const storage = getStorageOrThrow(Number(payload.sid));
+      if (storage.kind !== "local") throw notFound("库类型不匹配", "NOT_LOCAL");
+      const key = String(payload.k ?? "");
+      const limitBytes = Math.min(storage.max_bytes ?? config.localDefaultMax, config.maxFileBytes);
+      try {
+        await writeLocalStream(storage.slug, key, ctx.req, limitBytes);
+      } catch (err) {
+        throw badRequest(
+          err instanceof Error && err.message === "TOO_LARGE" ? "超过本地库容量限制" : "写入失败",
+          "LOCAL_WRITE_FAILED",
+        );
+      }
+      return ok({});
+    },
+  });
+
+  // 本地库文件直链（下载计数走 /api/v1/download）
+  routes.push({
+    method: "GET",
+    pattern: "/api/v1/local-download/:token",
+    auth: "public",
+    limit: 600,
+    handler: async (ctx) => {
+      const payload = verifyPayload(ctx.params.token, config.masterKey);
+      if (!payload || payload.t !== "ld" || typeof payload.e !== "number" || payload.e < Date.now()) {
+        throw notFound("下载地址已失效", "DOWNLOAD_EXPIRED");
+      }
+      const storage = getStorageOrThrow(Number(payload.sid));
+      if (storage.kind !== "local") throw notFound("库类型不匹配", "NOT_LOCAL");
+      const { path, size } = streamLocalFile(storage.slug, String(payload.k ?? ""));
+      ctx.res.statusCode = 200;
+      ctx.res.setHeader("Content-Type", "application/octet-stream");
+      ctx.res.setHeader("Content-Length", String(size));
+      createReadStream(path).pipe(ctx.res);
+      return { kind: "stream", status: 200 };
     },
   });
 
@@ -193,7 +244,16 @@ export function registerPublicRoutes(routes: Route[]): void {
       });
 
       const key = file.storageKey || file.fileName || "";
-      const target = s3For(resolved.storage).presignGet(key, config.presignTtlSec);
+      if (resolved.storage.kind === "local") {
+        const { path, size } = streamLocalFile(resolved.storage.slug, key);
+        ctx.res.statusCode = 200;
+        ctx.res.setHeader("Content-Type", "application/octet-stream");
+        ctx.res.setHeader("Content-Length", String(size));
+        ctx.res.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + encodeURIComponent(file.originalFileName || "file"));
+        createReadStream(path).pipe(ctx.res);
+        return { kind: "stream", status: 200 };
+      }
+      const target = blobFor(resolved.storage).presignGet(key, config.presignTtlSec);
       return raw("", "text/plain; charset=utf-8", 302, { Location: target, "Cache-Control": "no-store" });
     },
   });

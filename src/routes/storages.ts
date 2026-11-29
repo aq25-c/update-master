@@ -4,6 +4,7 @@
 import { badRequest, bodyBool, created, forbidden, notFound, ok } from "../http.ts";
 import type { Route } from "../http.ts";
 import { requireUser } from "../auth.ts";
+import { blobFor } from "../store/blob.ts";
 import {
   canUse,
   createStorage,
@@ -11,7 +12,6 @@ import {
   getStorageOrThrow,
   listStorages,
   requireStorageAccess,
-  s3For,
   setDefaultStorage,
   storageView,
   updateStorage,
@@ -33,9 +33,13 @@ function inputFromBody(body: Record<string, unknown>, partial: boolean): Partial
   take("secretKey");
   take("prefix");
   take("publicUrl");
+  take("kind");
+  take("maxBytes");
   if (body.forcePathStyle !== undefined) out.forcePathStyle = bodyBool(body, "forcePathStyle", true);
   if (!partial) {
-    const required: Array<keyof StorageInput> = ["name", "endpoint", "bucket", "accessKey", "secretKey"];
+    const kind = out.kind === "local" ? "local" : "s3";
+    const required: Array<keyof StorageInput> =
+      kind === "local" ? ["name"] : ["name", "endpoint", "bucket", "accessKey", "secretKey"];
     for (const key of required) {
       const value = out[key];
       if (typeof value !== "string" || !value.trim()) throw badRequest(`缺少 ${key}`, "MISSING_FIELD");
@@ -66,6 +70,10 @@ export function registerStorageRoutes(routes: Route[]): void {
       if (isPublic && user.role !== "owner") {
         throw forbidden("只有管理员能创建公共库", "OWNER_ONLY");
       }
+      const kind = ctx.body.kind === "local" ? "local" : "s3";
+      if (kind === "local" && user.role !== "owner") {
+        throw forbidden("本地库只有管理员能创建", "OWNER_ONLY");
+      }
       const input = inputFromBody(ctx.body, false) as StorageInput;
       const row = createStorage(isPublic ? null : user.id, input, isPublic);
       audit({
@@ -75,7 +83,7 @@ export function registerStorageRoutes(routes: Route[]): void {
         targetType: "storage",
         targetId: row.id,
         ip: clientIp(ctx.req),
-        detail: { name: row.name, bucket: row.bucket, isPublic: row.is_public === 1 },
+        detail: { name: row.name, bucket: row.bucket, isPublic: row.is_public === 1, kind: row.kind },
       });
       return created({ storage: storageView(row, user.id) });
     },
@@ -112,12 +120,12 @@ export function registerStorageRoutes(routes: Route[]): void {
     method: "DELETE",
     pattern: "/api/storages/:id",
     auth: "user",
-    handler: (ctx) => {
+    handler: async (ctx) => {
       const user = requireUser(ctx);
       const id = Number(ctx.params.id);
       const row = getStorageOrThrow(id);
       requireStorageAccess(id, user.id, true);
-      deleteStorage(id);
+      await deleteStorage(id);
       audit({
         actorId: user.id,
         actorName: user.username,
@@ -143,7 +151,7 @@ export function registerStorageRoutes(routes: Route[]): void {
       if (!canUse(row, user.id)) throw notFound("库不存在", "STORAGE_NOT_FOUND");
       const started = Date.now();
       try {
-        const result = await s3For(row).test();
+        const result = await blobFor(row).test();
         return ok({ connected: true, ms: Date.now() - started, objects: result.objects });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -175,7 +183,7 @@ export function registerStorageRoutes(routes: Route[]): void {
       const id = Number(ctx.params.id);
       const row = getStorageOrThrow(id);
       if (!canUse(row, user.id)) throw notFound("库不存在", "STORAGE_NOT_FOUND");
-      const text = await s3For(row).getText("software-list.json");
+      const text = await blobFor(row).getText("software-list.json");
       if (text === null) return ok({ items: [], empty: true });
       try {
         const parsed = JSON.parse(text);
