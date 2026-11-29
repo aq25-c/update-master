@@ -10,13 +10,15 @@ export type FakeS3 = {
   server: Server;
   endpoint: string;
   objects: Map<string, Buffer>;
-  requests: Array<{ method: string; url: string; auth: string }>;
+  requests: Array<{ method: string; url: string; auth: string; md5: string }>;
+  cors: string[];
   close: () => Promise<void>;
 };
 
 export function startFakeS3(port = 0): Promise<FakeS3> {
   const objects = new Map<string, Buffer>();
-  const requests: Array<{ method: string; url: string; auth: string }> = [];
+  const requests: Array<{ method: string; url: string; auth: string; md5: string }> = [];
+  const cors: string[] = [];
 
   const server = createServer(async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -33,7 +35,12 @@ export function startFakeS3(port = 0): Promise<FakeS3> {
     const body = Buffer.concat(chunks);
     const url = new URL(req.url ?? "/", "http://localhost");
     const key = decodeURIComponent(url.pathname.replace(/^\/[^/]+\//, ""));
-    requests.push({ method: req.method ?? "", url: req.url ?? "", auth: String(req.headers.authorization ?? "") });
+    requests.push({
+      method: req.method ?? "",
+      url: req.url ?? "",
+      auth: String(req.headers.authorization ?? ""),
+      md5: String(req.headers["content-md5"] ?? ""),
+    });
 
     const signed =
       req.headers.authorization?.startsWith("AWS4-HMAC-SHA256") ||
@@ -42,6 +49,27 @@ export function startFakeS3(port = 0): Promise<FakeS3> {
       res.statusCode = 403;
       res.end("<Error><Code>AccessDenied</Code><Message>missing sign</Message></Error>");
       return;
+    }
+
+    if (url.searchParams.has("cors")) {
+      if (req.method === "PUT") {
+        cors.push(body.toString("utf8"));
+        res.statusCode = 200;
+        res.end();
+        return;
+      }
+      if (req.method === "GET") {
+        if (!cors.length) {
+          res.statusCode = 404;
+          res.setHeader("Content-Type", "application/xml");
+          res.end("<Error><Code>NoSuchCORSConfiguration</Code></Error>");
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/xml");
+        res.end(cors[cors.length - 1]);
+        return;
+      }
     }
 
     if (req.method === "HEAD" && (url.pathname === "/" || url.pathname.endsWith("/"))) {
@@ -101,6 +129,7 @@ export function startFakeS3(port = 0): Promise<FakeS3> {
         endpoint: `http://127.0.0.1:${port}`,
         objects,
         requests,
+        cors,
         close: () => new Promise<void>((done) => server.close(() => done())),
       });
     });

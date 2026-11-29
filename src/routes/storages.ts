@@ -160,6 +160,72 @@ export function registerStorageRoutes(routes: Route[]): void {
     },
   });
 
+  /** 读取桶现有 CORS */
+  routes.push({
+    method: "GET",
+    pattern: "/api/storages/:id/cors",
+    auth: "user",
+    handler: async (ctx) => {
+      const user = requireUser(ctx);
+      const id = Number(ctx.params.id);
+      const row = getStorageOrThrow(id);
+      if (row.owner_id !== user.id && user.role !== "owner") {
+        throw forbidden("只有库的所有者能看 CORS", "OWNER_ONLY");
+      }
+      if (row.kind === "local") throw badRequest("本地库不需要配置 CORS", "NOT_NEEDED");
+      const store = blobFor(row);
+      if (!store.getCors) throw badRequest("当前存储不支持读取 CORS", "NOT_SUPPORTED");
+      try {
+        return ok({ cors: await store.getCors() });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw badRequest(`读取 CORS 失败：${msg}`, "CORS_READ_FAILED");
+      }
+    },
+  });
+
+  /** 一键写入桶级 CORS：来源就是当前后台地址 */
+  routes.push({
+    method: "POST",
+    pattern: "/api/storages/:id/cors",
+    auth: "user",
+    limit: 10,
+    handler: async (ctx) => {
+      const user = requireUser(ctx);
+      const id = Number(ctx.params.id);
+      const row = getStorageOrThrow(id);
+      if (row.owner_id !== user.id && user.role !== "owner") {
+        throw forbidden("只有库的所有者能改 CORS", "OWNER_ONLY");
+      }
+      if (row.kind === "local") {
+        throw badRequest("本地库走本服务，不需要配置 CORS", "NOT_NEEDED");
+      }
+      const raw = (ctx.body as any)?.origin ?? ctx.req.headers.origin ?? "";
+      const origin = String(raw).trim().replace(/\/+$/, "");
+      if (!/^https?:\/\/[^/\s]+$/i.test(origin) || origin.includes("*")) {
+        throw badRequest("来源格式不对，应形如 https://update.example.com", "BAD_ORIGIN");
+      }
+      const store = blobFor(row);
+      if (!store.putCors) throw badRequest("当前存储不支持写入 CORS", "NOT_SUPPORTED");
+      try {
+        await store.putCors([origin]);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw badRequest(`写入 CORS 失败：${msg}（确认 AccessKey 有 s3:PutBucketCORS 权限）`, "CORS_FAILED");
+      }
+      audit({
+        actorId: user.id,
+        actorName: user.username,
+        action: "storage.cors",
+        targetType: "storage",
+        targetId: id,
+        ip: clientIp(ctx.req),
+        detail: { origin },
+      });
+      return ok({ origin });
+    },
+  });
+
   routes.push({
     method: "POST",
     pattern: "/api/storages/:id/default",

@@ -106,7 +106,8 @@ MinIO / 自建 S3 同理，允许来源填后台域名即可。
 |---|---|
 | 桶 | 保持**私有**，不要公共读/公共写，不需要绑静态网站域名 |
 | AccessKey 权限 | `s3:GetObject`、`s3:PutObject`、`s3:DeleteObject`、`s3:ListBucket`（限定该桶） |
-| CORS | 允许后台域名，方法 `GET/PUT/HEAD`，Header `*`，暴露 `ETag` |
+| CORS | 允许后台域名，方法 `GET/PUT/HEAD`，Header `*`，暴露 `ETag`；后台「存储管理 → CORS」可一键写入 |
+| AK 额外权限 | 一键写 CORS 需要 `PutBucketCors`（阿里云 `oss:PutBucketCors`） |
 | Endpoint | OSS 用 `https://oss-cn-xxx.aliyuncs.com`；MinIO 用 `http(s)://host:port` |
 | Region | 与 Endpoint 地域一致；MinIO 随便填 `us-east-1` |
 | Path-Style | MinIO / 自建一般要开；云厂商一般关 |

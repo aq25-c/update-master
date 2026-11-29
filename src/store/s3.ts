@@ -130,9 +130,15 @@ export class S3Client {
   private async request(
     method: string,
     key: string,
-    opts: { body?: Buffer | string; contentType?: string; query?: Record<string, string> } = {},
+    opts: {
+      body?: Buffer | string;
+      contentType?: string;
+      query?: Record<string, string>;
+      extraHeaders?: Record<string, string>;
+      bucketLevel?: boolean;
+    } = {},
   ): Promise<Response> {
-    const fullKey = this.fullKey(key);
+    const fullKey = opts.bucketLevel ? "" : this.fullKey(key);
     const { protocol, host, path } = this.target(fullKey);
     const canonicalQuery = Object.keys(opts.query ?? {})
       .sort()
@@ -151,6 +157,7 @@ export class S3Client {
       "x-amz-date": stamp,
     };
     if (opts.contentType) headers["content-type"] = opts.contentType;
+    for (const [k, v] of Object.entries(opts.extraHeaders ?? {})) headers[k.toLowerCase()] = v;
 
     const auth = this.sign(method, path, host, opts.query ?? {}, headers, payloadHash, now);
     const finalHeaders: Record<string, string> = { ...headers, authorization: auth };
@@ -300,6 +307,30 @@ export class S3Client {
   }
 
   /** 测试连通性：HEAD 桶 + 列 1 个对象 */
+  /** 写入桶级 CORS（需要 s3:PutBucketCORS 权限） */
+  async putBucketCors(origins: string[]): Promise<void> {
+    const xml = `<CORSConfiguration><CORSRule>${origins
+      .map((o) => `<AllowedOrigin>${o.replace(/[<>&]/g, "")}</AllowedOrigin>`)
+      .join("")}<AllowedMethod>GET</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3600</MaxAgeSeconds></CORSRule></CORSConfiguration>`;
+    const md5 = createHash("md5").update(xml).digest("base64");
+    const res = await this.request("PUT", "", {
+      body: xml,
+      contentType: "application/xml",
+      query: { cors: "" },
+      extraHeaders: { "content-md5": md5 },
+      bucketLevel: true,
+    });
+    if (!res.ok) await this.fail(res);
+  }
+
+  /** 读取现有 CORS，没有返回 null */
+  async getBucketCors(): Promise<string | null> {
+    const res = await this.request("GET", "", { query: { cors: "" }, bucketLevel: true });
+    if (res.status === 404) return null;
+    if (!res.ok) await this.fail(res);
+    return res.text();
+  }
+
   async test(): Promise<{ ok: true; objects: number }> {
     await this.headBucket();
     const items = await this.list("", 1);

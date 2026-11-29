@@ -904,6 +904,9 @@ curl "${host}/api/v1/update/lib-a3f9k2-S1001?version=1.0.0"</pre>
 
         <h4 style="margin:0 0 8px">2. CORS（浏览器直传必须）</h4>
         <p class="lead" style="margin-bottom:8px">后台是在浏览器里直接 PUT 到存储的，桶没配 CORS 会报“跨域被拦截”。允许来源填后台域名。</p>
+        <div class="doc-note" style="margin-bottom:10px">
+          <span><b>可以一键写：</b>存储管理 → 对应库 → 「CORS」按钮，会把当前后台地址写进桶。需要 AccessKey 有 PutBucketCors 权限（阿里云 RAM：<code>oss:PutBucketCors</code>；AWS/MinIO：<code>s3:PutBucketCORS</code>）。报 AccessDenied 就按下面 XML 手工配一次。</span>
+        </div>
         <pre class="doc-code">&lt;CORSConfiguration&gt;
   &lt;CORSRule&gt;
     &lt;AllowedOrigin&gt;https://update.example.com&lt;/AllowedOrigin&gt;
@@ -1041,6 +1044,7 @@ function renderStoragePage() {
       <td class="mono">${s.quota?.unlimited ? "不限" : `${fmtBytes(s.quota?.usedBytes || 0)} / ${fmtBytes(s.quota?.quotaBytes || 0)}`}</td>
       <td style="white-space:nowrap">
         <button class="btn btn-sm" data-test="${s.id}">测试</button>
+        ${canManage && s.kind !== "local" ? `<button class="btn btn-sm" data-cors="${s.id}" title="把当前后台地址写进桶的 CORS">CORS</button>` : ""}
         ${canManage && !s.isPublic ? `<button class="btn btn-sm" data-grant="${s.id}">授权用户</button>` : ""}
         ${canManage ? `<button class="btn btn-sm" data-edit="${s.id}">编辑</button><button class="btn btn-sm btn-danger" data-del="${s.id}">删除</button>` : ""}
       </td>
@@ -1067,6 +1071,20 @@ function renderStoragePage() {
         if (res.connected) toast(`连接正常（${res.ms}ms）`, "ok");
         else toast(`连接失败：${res.message}`, "err");
       } catch (err) { toast(err.message, "err"); }
+      b.disabled = false;
+    };
+  });
+  $$("#content [data-cors]").forEach((b) => {
+    b.onclick = async () => {
+      const origin = location.origin;
+      if (!confirm(`把 CORS 规则写进这个桶？\n\n来源：${origin}\n方法：GET / PUT / HEAD\n暴露：ETag`)) return;
+      b.disabled = true;
+      try {
+        await api(`/api/storages/${b.dataset.cors}/cors`, { method: "POST", body: { origin } });
+        toast("CORS 已写入桶", "ok");
+      } catch (err) {
+        toast(err.message, "err");
+      }
       b.disabled = false;
     };
   });
@@ -1170,6 +1188,7 @@ async function openLibraries() {
         <td class="mono">${s.quota?.unlimited ? "不限" : `${fmtBytes(s.quota?.usedBytes || 0)} / ${fmtBytes(s.quota?.quotaBytes || 0)}`}</td>
         <td style="white-space:nowrap">
           <button class="btn btn-sm" data-test="${s.id}">测试</button>
+        ${canManage && s.kind !== "local" ? `<button class="btn btn-sm" data-cors="${s.id}" title="把当前后台地址写进桶的 CORS">CORS</button>` : ""}
           <button class="btn btn-sm" data-default="${s.id}">设为默认</button>
           ${s.isPublic ? "" : `<button class="btn btn-sm" data-edit="${s.id}">编辑</button><button class="btn btn-sm btn-danger" data-del="${s.id}">删除</button>`}
         </td></tr>`).join("")}</tbody></table></div>`;

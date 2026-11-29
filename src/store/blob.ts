@@ -26,6 +26,9 @@ export type BlobStore = {
   presignPut(key: string, expiresSec?: number): string;
   presignGet(key: string, expiresSec?: number): string;
   test(): Promise<{ ok: true; objects: number }>;
+  /** 仅 S3 库：读写桶级 CORS */
+  putCors?(origins: string[]): Promise<void>;
+  getCors?(): Promise<string | null>;
 };
 
 export function localRoot(slug: string): string {
@@ -180,6 +183,8 @@ export function blobFor(storage: StorageRow): BlobStore {
     listPage: (p, o) => client.listPage(p, o),
     presignPut: (k, e) => client.presignPut(k, e),
     presignGet: (k, e) => client.presignGet(k, e),
+    putCors: (origins) => client.putBucketCors(origins),
+    getCors: () => client.getBucketCors(),
     test: () => client.test(),
   };
 }
