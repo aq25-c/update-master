@@ -181,7 +181,9 @@ function enterApp() {
   $("#who-name").textContent = state.user.username;
   $("#who-role").textContent = state.user.role === "owner" ? "管理员" : "普通用户";
   $("#avatar").textContent = state.user.username.slice(0, 1).toUpperCase();
-  $("#menu-users").classList.toggle("hidden", state.user.role !== "owner");
+  ["#menu-users", "#menu-quotas", "#menu-audit"].forEach((sel) => {
+    $(sel).classList.toggle("hidden", state.user.role !== "owner");
+  });
   renderSidebar();
   if (state.currentId === null && state.storages.length) state.currentId = state.storages[0].id;
   renderContent();
@@ -862,6 +864,153 @@ async function savePubLog() {
   }
 }
 
+/* ---------------- 管理员：配额 / 审计 ---------------- */
+const ACTION_LABELS = {
+  "user.register": "注册",
+  "user.login": "登录",
+  "storage.create": "新建库",
+  "storage.update": "修改库",
+  "storage.delete": "删除库",
+  "software.create": "新建程序",
+  "software.update": "修改程序",
+  "software.delete": "删除程序",
+  "file.upload": "上传文件",
+  "file.delete": "删除文件",
+  "quota.set": "调整配额",
+  "quota.reconcile": "对账",
+  "admin.user_status": "封禁/恢复账号",
+};
+
+async function openQuotas() {
+  $("#user-menu").classList.add("hidden");
+  const body = $("#quota-body");
+  body.innerHTML = renderSkeleton();
+  openOverlay("#quota-modal");
+  try {
+    const data = await api("/api/admin/quotas");
+    if (!data.storages.length) {
+      body.innerHTML = `<div class="empty"><div class="ico-big">${ICONS.cloud}</div><p>还没有公共库，先创建一个并勾选「设为公共库」</p></div>`;
+      return;
+    }
+    body.innerHTML = `
+      <div class="field">
+        <label>公共库</label>
+        <select id="quota-store">${data.storages
+          .map((s) => `<option value="${s.id}">${esc(s.name)}（${esc(s.slug)}）</option>`)
+          .join("")}</select>
+      </div>
+      <div id="quota-table"></div>`;
+    $("#quota-store").onchange = () => renderQuotaTable(data.storages.find((s) => String(s.id) === $("#quota-store").value));
+    renderQuotaTable(data.storages[0]);
+  } catch (err) {
+    body.innerHTML = `<div class="empty"><p>${esc(err.message)}</p></div>`;
+  }
+}
+
+function renderQuotaTable(store) {
+  const box = $("#quota-table");
+  if (!store) return;
+  const gb = (bytes) => (bytes / 1024 / 1024 / 1024).toFixed(2);
+  box.innerHTML = `
+    <div style="display:flex; align-items:flex-end; gap:10px; padding:12px; background:var(--bg-soft); border-radius:10px; margin-bottom:12px">
+      <div class="field" style="margin:0; flex:1">
+        <label>默认配额（GB，新用户按这个）</label>
+        <input id="quota-default" type="number" min="0" step="0.5" value="${gb(store.defaultQuotaBytes)}">
+      </div>
+      <button class="btn btn-primary btn-sm" id="quota-save-default">保存默认</button>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>用户</th><th>已用</th><th>配额（GB）</th><th>操作</th></tr></thead>
+      <tbody>${store.users
+        .map(
+          (u) => `<tr>
+            <td>${esc(u.username)}${u.status !== "active" ? ' <span class="badge" style="color:var(--danger)">已停用</span>' : ""}</td>
+            <td class="mono">${fmtBytes(u.usedBytes)}</td>
+            <td><input type="number" min="0" step="0.5" value="${gb(u.quotaBytes)}" data-quota-input="${u.userId}" style="width:110px; padding:5px 8px; border:1px solid var(--border); border-radius:8px; background:var(--bg-elev)"></td>
+            <td><button class="btn btn-sm" data-quota-save="${u.userId}">保存</button></td>
+          </tr>`,
+        )
+        .join("")}</tbody></table></div>`;
+
+  $("#quota-save-default").onclick = async () => {
+    await saveQuota(store.id, 0, Number($("#quota-default").value), openQuotas);
+  };
+  box.querySelectorAll("[data-quota-save]").forEach((btn) => {
+    btn.onclick = async () => {
+      const uid = Number(btn.dataset.quotaSave);
+      const input = box.querySelector(`[data-quota-input="${uid}"]`);
+      await saveQuota(store.id, uid, Number(input.value), openQuotas);
+    };
+  });
+}
+
+async function saveQuota(storageId, userId, gbValue, after) {
+  if (!(gbValue >= 0)) return toast("配额不能为负数", "err");
+  const quotaBytes = Math.round(gbValue * 1024 * 1024 * 1024);
+  try {
+    await api("/api/admin/quotas", { method: "PATCH", body: { storageId, userId, quotaBytes } });
+    toast(userId === 0 ? "默认配额已更新" : "配额已更新", "ok");
+    if (after) await after();
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+function auditTarget(r) {
+  if (r.action === "quota.set" && r.detail) {
+    const who = r.detail.userId === "default" ? "默认配额" : `用户 ${r.detail.userId}`;
+    return `${r.detail.storage || ""} · ${who}`;
+  }
+  return r.targetId || "-";
+}
+
+let auditCursor = null;
+
+async function openAudit() {
+  $("#user-menu").classList.add("hidden");
+  auditCursor = null;
+  const body = $("#audit-body");
+  body.innerHTML = renderSkeleton();
+  $("#audit-more").classList.remove("hidden");
+  openOverlay("#audit-modal");
+  await loadAudit(true);
+}
+
+async function loadAudit(reset) {
+  const body = $("#audit-body");
+  try {
+    const q = auditCursor ? `?before=${auditCursor}&limit=50` : "?limit=50";
+    const data = await api(`/api/admin/audit${q}`);
+    const items = data.items || [];
+    if (reset) body.innerHTML = "";
+    if (!items.length) {
+      if (reset) body.innerHTML = `<div class="empty"><p>还没有记录</p></div>`;
+      $("#audit-more").classList.add("hidden");
+      return;
+    }
+    const rows = items
+      .map(
+        (r) => `<tr>
+          <td class="mono" style="font-size:11px; white-space:nowrap">${esc(new Date(r.at).toLocaleString("zh-CN", { hour12: false }))}</td>
+          <td>${esc(r.actorName || "-")}</td>
+          <td><span class="badge">${esc(ACTION_LABELS[r.action] || r.action)}</span></td>
+          <td style="font-size:11px; color:var(--text-2)">${esc(auditTarget(r))}</td>
+          <td class="mono" style="font-size:11px">${esc(r.ip || "-")}</td>
+        </tr>`,
+      )
+      .join("");
+    const table = `<div class="table-wrap"><table>
+      <thead><tr><th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>IP</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
+    if (reset) body.innerHTML = table;
+    else body.querySelector("tbody")?.insertAdjacentHTML("beforeend", rows);
+    auditCursor = items[items.length - 1].id;
+    $("#audit-more").classList.toggle("hidden", items.length < 50);
+  } catch (err) {
+    body.innerHTML = `<div class="empty"><p>${esc(err.message)}</p></div>`;
+  }
+}
+
 /* ---------------- 事件绑定 ---------------- */
 function bind() {
   $("#tab-login").onclick = () => setAuthMode("login");
@@ -918,6 +1067,9 @@ function bind() {
     $("#user-menu").classList.add("hidden");
   };
   $("#menu-users").onclick = openUsers;
+  $("#menu-quotas").onclick = openQuotas;
+  $("#menu-audit").onclick = openAudit;
+  $("#audit-more").onclick = () => loadAudit(false);
   $("#btn-sidebar").onclick = () => $("#sidebar").classList.toggle("open");
 
   $$("[data-close]").forEach((btn) => {

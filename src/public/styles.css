@@ -314,6 +314,13 @@ td .sub { display: block; color: var(--text-3); font-size: 11px; margin-top: 2px
   }
   .pub-table-wrap .btn { padding: 5px 9px; font-size: 11px; }
   .queue-item { grid-template-columns: 1fr 76px; }
+
+  /* 配额 / 审计在手机上收紧，避免横向溢出 */
+  #quota-body .table-wrap th, #quota-body .table-wrap td,
+  #audit-body .table-wrap th, #audit-body .table-wrap td { padding: 8px 6px; font-size: 11px; }
+  #quota-body input[type="number"] { width: 72px !important; padding: 4px 6px !important; }
+  #quota-body .btn, #audit-body .btn { padding: 4px 8px; font-size: 11px; }
+  #audit-body th:nth-child(5), #audit-body td:nth-child(5) { display: none; }
 }
 
 @media (max-width: 900px) {

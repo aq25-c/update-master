@@ -64,6 +64,8 @@
     <div class="menu hidden" id="user-menu">
       <button id="menu-theme">切换深色 / 浅色</button>
       <button id="menu-users">用户管理</button>
+      <button id="menu-quotas">配额管理</button>
+      <button id="menu-audit">审计日志</button>
       <button id="menu-logout" style="color:var(--danger)">退出登录</button>
     </div>
   </aside>
@@ -232,6 +234,27 @@
         <div class="pub-table-wrap" id="pub-files"></div>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- 配额管理 -->
+<div class="overlay" id="quota-modal">
+  <div class="modal wide">
+    <header><h3>配额管理</h3><button class="x" data-close>✕</button></header>
+    <div class="body" id="quota-body"></div>
+    <footer><button class="btn btn-ghost" data-close>关闭</button></footer>
+  </div>
+</div>
+
+<!-- 审计日志 -->
+<div class="overlay" id="audit-modal">
+  <div class="modal wide">
+    <header><h3>审计日志</h3><button class="x" data-close>✕</button></header>
+    <div class="body" id="audit-body"></div>
+    <footer>
+      <button class="btn btn-ghost" data-close>关闭</button>
+      <button class="btn btn-sm" id="audit-more">加载更多</button>
+    </footer>
   </div>
 </div>
 
