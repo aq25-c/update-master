@@ -14,7 +14,7 @@ export type FakeS3 = {
   close: () => Promise<void>;
 };
 
-export function startFakeS3(): Promise<FakeS3> {
+export function startFakeS3(port = 0): Promise<FakeS3> {
   const objects = new Map<string, Buffer>();
   const requests: Array<{ method: string; url: string; auth: string }> = [];
 
@@ -81,7 +81,7 @@ export function startFakeS3(): Promise<FakeS3> {
   });
 
   return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(port, "127.0.0.1", () => {
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
       resolve({
