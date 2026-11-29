@@ -1,18 +1,16 @@
 /**
- * 软件优先的数据模型：
- *   用户 → 软件 → 版本 → 文件
+ * 软件 → 版本 → 文件。
  *
- * S3 布局：
- *   configs/{softId}/{version}.json     每个版本的配置
- *   UPdate/{softId}/{version}/...       每个版本的文件
- *
- * 版本号只允许向上：新版本必须大于该软件已存在的所有版本。
- * 新版本可以复制上一版本（文件条目共享存储对象，不重复占空间）。
+ * 关键规则：
+ *   - 版本号只能向上（严格大于已有最高版本）
+ *   - 每个版本记录自己所在的库；新建版本可以换库（换库时必须重新上传，不能复制）
+ *   - 复制版本只复制文件条目，共享 storageKey，不重复占空间
+ *   - 删除版本/文件时按引用计数决定是否真删对象
  */
 import { db, nowIso, withTx } from "../db.ts";
 import { badRequest, conflict, forbidden, notFound } from "../http.ts";
+import { getStorageOrThrow, s3For } from "./storages.ts";
 import type { StorageRow } from "./storages.ts";
-import { s3For } from "./storages.ts";
 
 export type SoftwareRow = {
   id: string;
@@ -28,6 +26,7 @@ export type VersionRow = {
   soft_id: string;
   version: string;
   config_key: string;
+  storage_id: number | null;
   copied_from: string | null;
   created_at: string;
 };
@@ -64,19 +63,14 @@ export function assertVersionFormat(version: string): string {
 }
 
 export function compareVersion(a: string, b: string): number {
-  const pa = a.split(".").map((n) => Number(n));
-  const pb = b.split(".").map((n) => Number(n));
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
     const x = pa[i] ?? 0;
     const y = pb[i] ?? 0;
     if (x !== y) return x < y ? -1 : 1;
   }
   return 0;
-}
-
-export function sortVersionsAsc<T extends { version: string }>(rows: T[]): T[] {
-  return [...rows].sort((a, b) => compareVersion(a.version, b.version));
 }
 
 export function configKeyOf(softId: string, version: string): string {
@@ -122,23 +116,28 @@ export function requiresSoftwareAccess(soft: SoftwareRow, userId: number, isOwne
   if (soft.owner_id !== userId) throw forbidden("只能管理自己发布的软件", "NOT_SOFTWARE_OWNER");
 }
 
-export function listSoftware(ownerId: number): Array<SoftwareRow & { latestVersion: string | null; versions: number; storageName: string; storageSlug: string }> {
+export function listSoftware(ownerId: number): Array<SoftwareRow & { latestVersion: string | null; versions: number; storageName: string; storageSlug: string; storageRevoked: boolean }> {
   const rows = db
     .prepare(
-      `SELECT s.*, st.name AS storage_name, st.slug AS storage_slug
+      `SELECT s.*, st.name AS storage_name, st.slug AS storage_slug, st.is_public AS storage_public, st.owner_id AS storage_owner
        FROM software s JOIN storages st ON st.id = s.storage_id
        WHERE s.owner_id = ? ORDER BY s.created_at DESC`,
     )
-    .all(ownerId) as Array<SoftwareRow & { storage_name: string; storage_slug: string }>;
+    .all(ownerId) as Array<SoftwareRow & { storage_name: string; storage_slug: string; storage_public: number; storage_owner: number | null }>;
 
   return rows.map((row) => {
     const versions = listVersions({ id: row.id } as SoftwareRow);
+    const access =
+      row.storage_public === 1 ||
+      row.storage_owner === ownerId ||
+      !!db.prepare("SELECT 1 FROM storage_grants WHERE storage_id = ? AND user_id = ?").get(row.storage_id, ownerId);
     return {
       ...row,
       storageName: row.storage_name,
       storageSlug: row.storage_slug,
       latestVersion: versions[0]?.version ?? null,
       versions: versions.length,
+      storageRevoked: !access,
     };
   });
 }
@@ -170,7 +169,6 @@ export async function createSoftware(
     files: [],
     createdAt: nowIso(),
   };
-  // 先写 S3 配置，成功后再落库；失败不会留半条记录
   await s3For(storage).put(configKeyOf(id, version), JSON.stringify(config, null, 2), "application/json");
   try {
     withTx(() => {
@@ -178,8 +176,8 @@ export async function createSoftware(
         "INSERT INTO software (id, owner_id, storage_id, name, app_key, created_at) VALUES (?, ?, ?, ?, ?, ?)",
       ).run(id, ownerId, storage.id, input.name, appKey, nowIso());
       db.prepare(
-        "INSERT INTO software_versions (soft_id, version, config_key, copied_from, created_at) VALUES (?, ?, ?, NULL, ?)",
-      ).run(id, version, configKeyOf(id, version), nowIso());
+        "INSERT INTO software_versions (soft_id, version, config_key, storage_id, copied_from, created_at) VALUES (?, ?, ?, ?, NULL, ?)",
+      ).run(id, version, configKeyOf(id, version), storage.id, nowIso());
     });
   } catch (err) {
     await s3For(storage).delete(configKeyOf(id, version)).catch(() => {});
@@ -204,11 +202,14 @@ export function getVersion(softId: string, version: string): VersionRow | null {
   return row ?? null;
 }
 
-export async function readVersionConfig(
-  storage: StorageRow,
-  softId: string,
-  version: string,
-): Promise<VersionConfig> {
+/** 版本所在的库（老数据没有 storage_id 时回落到软件当前的库） */
+export function storageOfVersion(soft: SoftwareRow, version: string): StorageRow {
+  const row = getVersion(soft.id, version);
+  if (!row) throw notFound("版本不存在", "VERSION_NOT_FOUND");
+  return getStorageOrThrow(row.storage_id ?? soft.storage_id);
+}
+
+export async function readVersionConfig(storage: StorageRow, softId: string, version: string): Promise<VersionConfig> {
   const text = await s3For(storage).getText(configKeyOf(softId, version));
   if (text === null) throw notFound("版本配置不存在", "CONFIG_NOT_FOUND");
   try {
@@ -218,23 +219,15 @@ export async function readVersionConfig(
   }
 }
 
-export async function writeVersionConfig(
-  storage: StorageRow,
-  softId: string,
-  config: VersionConfig,
-): Promise<void> {
-  await s3For(storage).put(
-    configKeyOf(softId, config.version),
-    JSON.stringify(config, null, 2),
-    "application/json",
-  );
+export async function writeVersionConfig(storage: StorageRow, softId: string, config: VersionConfig): Promise<void> {
+  await s3For(storage).put(configKeyOf(softId, config.version), JSON.stringify(config, null, 2), "application/json");
 }
 
 export async function addVersion(
   soft: SoftwareRow,
-  storage: StorageRow,
-  input: { version: string; copyFrom?: string | null; log?: string },
-): Promise<{ version: VersionRow; config: VersionConfig }> {
+  currentStorage: StorageRow,
+  input: { version: string; copyFrom?: string | null; log?: string; storage?: StorageRow },
+): Promise<{ version: VersionRow; config: VersionConfig; storage: StorageRow }> {
   const version = assertVersionFormat(input.version);
   const existing = listVersions(soft);
   const max = existing[0];
@@ -243,16 +236,23 @@ export async function addVersion(
   }
   if (getVersion(soft.id, version)) throw conflict("这个版本号已经存在", "VERSION_EXISTS");
 
+  const target = input.storage ?? currentStorage;
+  const changingStorage = target.id !== currentStorage.id;
   let files: ConfigFile[] = [];
   let copiedFrom: string | null = null;
+
   if (input.copyFrom) {
+    if (changingStorage) {
+      throw badRequest("换库的版本不能复制旧文件，请选择「全新版本」后重新上传", "CROSS_STORAGE_COPY");
+    }
     const source = getVersion(soft.id, input.copyFrom);
     if (!source) throw notFound("要复制的版本不存在", "VERSION_NOT_FOUND");
-    const sourceConfig = await readVersionConfig(storage, soft.id, input.copyFrom);
-    // 只复制条目，存储对象共享；删除版本时会检查引用再决定是否真删
+    const sourceStorage = getStorageOrThrow(source.storage_id ?? soft.storage_id);
+    const sourceConfig = await readVersionConfig(sourceStorage, soft.id, input.copyFrom);
     files = (sourceConfig.files ?? []).map((f) => ({ ...f }));
     copiedFrom = input.copyFrom;
   }
+
   const config: VersionConfig = {
     softwareId: soft.id,
     version,
@@ -262,31 +262,25 @@ export async function addVersion(
     files,
     createdAt: nowIso(),
   };
-  await s3For(storage).put(
-    configKeyOf(soft.id, version),
-    JSON.stringify(config, null, 2),
-    "application/json",
-  );
+  await s3For(target).put(configKeyOf(soft.id, version), JSON.stringify(config, null, 2), "application/json");
   db.prepare(
-    "INSERT INTO software_versions (soft_id, version, config_key, copied_from, created_at) VALUES (?, ?, ?, ?, ?)",
-  ).run(soft.id, version, configKeyOf(soft.id, version), copiedFrom, nowIso());
-  return { version: getVersion(soft.id, version)!, config };
+    "INSERT INTO software_versions (soft_id, version, config_key, storage_id, copied_from, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run(soft.id, version, configKeyOf(soft.id, version), target.id, copiedFrom, nowIso());
+  if (changingStorage) {
+    db.prepare("UPDATE software SET storage_id = ? WHERE id = ?").run(target.id, soft.id);
+  }
+  return { version: getVersion(soft.id, version)!, config, storage: target };
 }
 
-/** 这个对象是否还被同一软件的其它版本引用 */
-async function referencedElsewhere(
-  storage: StorageRow,
-  softId: string,
-  storageKey: string,
-  exceptVersion: string,
-): Promise<boolean> {
+async function referencedElsewhere(softId: string, storageKey: string, exceptVersion: string): Promise<boolean> {
   const others = listVersions({ id: softId }).filter((v) => v.version !== exceptVersion);
   for (const row of others) {
     try {
+      const storage = getStorageOrThrow(row.storage_id ?? 0);
       const cfg = await readVersionConfig(storage, softId, row.version);
       if ((cfg.files ?? []).some((f) => (f.storageKey || "") === storageKey)) return true;
     } catch {
-      /* 读不到就当没引用 */
+      /* 读不到就不算引用 */
     }
   }
   return false;
@@ -294,14 +288,13 @@ async function referencedElsewhere(
 
 export async function deleteVersion(
   soft: SoftwareRow,
-  storage: StorageRow,
   version: string,
 ): Promise<{ deletedFiles: number; freedBytes: number }> {
   const row = getVersion(soft.id, version);
   if (!row) throw notFound("版本不存在", "VERSION_NOT_FOUND");
+  const storage = getStorageOrThrow(row.storage_id ?? soft.storage_id);
   const config = await readVersionConfig(storage, soft.id, version);
 
-  // 先摘配置，再删对象：客户端立刻看不到
   await s3For(storage).delete(configKeyOf(soft.id, version));
   db.prepare("DELETE FROM software_versions WHERE soft_id = ? AND version = ?").run(soft.id, version);
 
@@ -309,59 +302,52 @@ export async function deleteVersion(
   let freedBytes = 0;
   const client = s3For(storage);
   for (const file of config.files ?? []) {
-    const key = file.storageKey;
-    if (!key) continue;
-    if (await referencedElsewhere(storage, soft.id, key, version)) continue;
-    await client.delete(key);
+    if (!file.storageKey) continue;
+    if (await referencedElsewhere(soft.id, file.storageKey, version)) continue;
+    await client.delete(file.storageKey);
     deletedFiles++;
     freedBytes += Number(file.size ?? 0);
   }
   return { deletedFiles, freedBytes };
 }
 
-export async function deleteSoftware(
-  soft: SoftwareRow,
-  storage: StorageRow,
-): Promise<{ deletedObjects: number; freedBytes: number }> {
+export async function deleteSoftware(soft: SoftwareRow): Promise<{ deletedObjects: number; freedBytes: number }> {
   const versions = listVersions(soft);
+  const storages = new Map<number, StorageRow>();
+  const seen = new Set<string>();
   let freedBytes = 0;
-  const keys = new Set<string>();
   for (const row of versions) {
+    const storage = getStorageOrThrow(row.storage_id ?? soft.storage_id);
+    storages.set(storage.id, storage);
     try {
       const cfg = await readVersionConfig(storage, soft.id, row.version);
       for (const f of cfg.files ?? []) {
-        if (f.storageKey) {
-          keys.add(f.storageKey);
-          freedBytes += Number(f.size ?? 0);
-        }
+        if (!f.storageKey || seen.has(f.storageKey)) continue;
+        seen.add(f.storageKey);
+        freedBytes += Number(f.size ?? 0);
       }
     } catch {
       /* 忽略 */
     }
   }
-  // 配置与数据库先删，客户端立刻 404
   for (const row of versions) {
+    const storage = getStorageOrThrow(row.storage_id ?? soft.storage_id);
     await s3For(storage).delete(configKeyOf(soft.id, row.version)).catch(() => {});
   }
   db.prepare("DELETE FROM software WHERE id = ?").run(soft.id);
 
-  const client = s3For(storage);
   let deletedObjects = 0;
-  let token: string | undefined;
-  do {
-    const page = await client.listPage(`UPdate/${soft.id}/`, { maxKeys: 1000, token });
-    for (const item of page.items) {
-      await client.delete(item.key);
-      deletedObjects++;
-    }
-    token = page.nextToken ?? undefined;
-  } while (token);
-  // 共享对象可能不在该前缀下（历史数据），补删一次
-  for (const key of keys) {
-    if (!key.startsWith(`UPdate/${soft.id}/`)) {
-      await client.delete(key).catch(() => {});
-      deletedObjects++;
-    }
+  for (const storage of storages.values()) {
+    const client = s3For(storage);
+    let token: string | undefined;
+    do {
+      const page = await client.listPage(`UPdate/${soft.id}/`, { maxKeys: 1000, token });
+      for (const item of page.items) {
+        await client.delete(item.key);
+        deletedObjects++;
+      }
+      token = page.nextToken ?? undefined;
+    } while (token);
   }
   return { deletedObjects, freedBytes };
 }
@@ -430,23 +416,23 @@ export async function removeFile(
   if (!file) throw notFound("文件不存在", "FILE_NOT_FOUND");
   config.files.splice(index, 1);
   syncDirectories(config);
-  // 先改配置，再删对象
   await writeVersionConfig(storage, softId, config);
   let objectDeleted = false;
-  if (file.storageKey && !(await referencedElsewhere(storage, softId, file.storageKey, version))) {
+  if (file.storageKey && !(await referencedElsewhere(softId, file.storageKey, version))) {
     await s3For(storage).delete(file.storageKey);
     objectDeleted = true;
   }
   return { removed: file, config, objectDeleted };
 }
 
-/** 对账：该用户所有软件、所有版本里不重复的对象大小 */
-export async function actualUsageOfOwner(all: Array<{ soft: SoftwareRow; storage: StorageRow }>): Promise<Map<number, number>> {
+/** 对账：该用户所有软件、所有版本里不重复对象的大小（按库汇总） */
+export async function actualUsageOfOwner(softs: SoftwareRow[]): Promise<Map<number, number>> {
   const byStorage = new Map<number, number>();
   const seen = new Set<string>();
-  for (const { soft, storage } of all) {
+  for (const soft of softs) {
     for (const row of listVersions(soft)) {
       try {
+        const storage = getStorageOrThrow(row.storage_id ?? soft.storage_id);
         const cfg = await readVersionConfig(storage, soft.id, row.version);
         for (const f of cfg.files ?? []) {
           if (!f.storageKey || seen.has(f.storageKey)) continue;
@@ -454,7 +440,7 @@ export async function actualUsageOfOwner(all: Array<{ soft: SoftwareRow; storage
           byStorage.set(storage.id, (byStorage.get(storage.id) ?? 0) + Number(f.size ?? 0));
         }
       } catch {
-        /* 忽略单个版本 */
+        /* 忽略 */
       }
     }
   }

@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const db = new DatabaseSync(config.dbFile);
 
@@ -111,10 +111,20 @@ CREATE TABLE IF NOT EXISTS software_versions (
   soft_id     TEXT NOT NULL REFERENCES software(id) ON DELETE CASCADE,
   version     TEXT NOT NULL,
   config_key  TEXT NOT NULL,
+  storage_id  INTEGER REFERENCES storages(id),
   copied_from TEXT,
   created_at  TEXT NOT NULL,
   UNIQUE(soft_id, version)
 );
+
+CREATE TABLE IF NOT EXISTS storage_grants (
+  storage_id INTEGER NOT NULL REFERENCES storages(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  granted_by INTEGER,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (storage_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_grants_user ON storage_grants(user_id);
 CREATE INDEX IF NOT EXISTS idx_versions_soft ON software_versions(soft_id);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -144,6 +154,7 @@ export function migrate(): number {
     db.exec(SCHEMA);
     ensureSlugColumn();
     ensureSoftwareOwnerColumn();
+    ensureVersionStorageColumn();
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
   return from;
@@ -167,6 +178,15 @@ function ensureSoftwareOwnerColumn(): void {
   if (!cols.some((c) => c.name === "owner_id")) {
     db.exec("ALTER TABLE software_index ADD COLUMN owner_id INTEGER");
   }
+}
+
+/** v5：版本可以换库，公共/管理员私有库可授权给指定用户 */
+function ensureVersionStorageColumn(): void {
+  const cols = db.prepare("PRAGMA table_info(software_versions)").all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "storage_id")) {
+    db.exec("ALTER TABLE software_versions ADD COLUMN storage_id INTEGER REFERENCES storages(id)");
+  }
+  db.exec("UPDATE software_versions SET storage_id = (SELECT storage_id FROM software WHERE software.id = software_versions.soft_id) WHERE storage_id IS NULL");
 }
 
 export function nowIso(): string {

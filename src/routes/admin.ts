@@ -8,6 +8,7 @@ import { findById, listUsers, publicUser, setStatus } from "../store/users.ts";
 import { listAudit, audit } from "../store/audit.ts";
 import { db } from "../db.ts";
 import { config } from "../config.ts";
+import { getStorageOrThrow, grantStorage, listGrants, revokeStorageGrant } from "../store/storages.ts";
 
 export function registerAdminRoutes(routes: Route[]): void {
   routes.push({
@@ -153,6 +154,58 @@ export function registerAdminRoutes(routes: Route[]): void {
         },
       });
       return ok({ storageId, userId, quotaBytes });
+    },
+  });
+
+  routes.push({
+    method: "GET",
+    pattern: "/api/admin/storages/:id/grants",
+    auth: "owner",
+    handler: (ctx) => {
+      const owner = requireOwner(ctx);
+      const storage = getStorageOrThrow(Number(ctx.params.id));
+      if (storage.is_public === 0 && storage.owner_id !== owner.id) {
+        throw badRequest("只能查看自己库的授权");
+      }
+      const granted = new Set(listGrants(storage.id).map((g) => g.userId));
+      const users = db
+        .prepare("SELECT id, username, role, status FROM users WHERE role = 'user' ORDER BY id")
+        .all() as Array<{ id: number; username: string; status: string }>;
+      return ok({
+        storage: { id: storage.id, name: storage.name, isPublic: storage.is_public === 1 },
+        users: users.map((u) => ({
+          userId: u.id,
+          username: u.username,
+          status: u.status,
+          granted: granted.has(u.id),
+        })),
+      });
+    },
+  });
+
+  routes.push({
+    method: "POST",
+    pattern: "/api/admin/storages/:id/grants",
+    auth: "owner",
+    handler: (ctx) => {
+      const owner = requireOwner(ctx);
+      const storage = getStorageOrThrow(Number(ctx.params.id));
+      const userId = bodyInt(ctx.body, "userId", { min: 1 });
+      const granted = ctx.body.granted === true || ctx.body.granted === "true";
+      const target = findById(userId);
+      if (!target) throw badRequest("用户不存在");
+      if (granted) grantStorage(storage.id, userId, owner.id);
+      else revokeStorageGrant(storage.id, userId);
+      audit({
+        actorId: owner.id,
+        actorName: owner.username,
+        action: granted ? "storage.grant" : "storage.revoke",
+        targetType: "storage",
+        targetId: `${storage.id}:${userId}`,
+        ip: clientIp(ctx.req),
+        detail: { storage: storage.name, user: target.username },
+      });
+      return ok({ storageId: storage.id, userId, granted });
     },
   });
 

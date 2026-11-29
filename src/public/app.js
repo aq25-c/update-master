@@ -30,6 +30,7 @@ const state = {
   quota: null,
   maxFileBytes: 2 * 1024 * 1024 * 1024,
   authMode: "login",
+  view: "software",
   editingStore: null,
 };
 
@@ -119,6 +120,11 @@ async function copyText(text, okMessage = "已复制") {
   ta.remove();
   if (done) toast(okMessage, "ok");
   else window.prompt("复制失败，请手动复制：", text);
+}
+
+function storeLabel(s) {
+  const suffix = s.isPublic && !/公共/.test(s.name) ? "（公共）" : "";
+  return `${s.name}${suffix}`;
 }
 
 function renderSkeleton() {
@@ -211,6 +217,8 @@ async function refreshSoftwareList() {
 }
 
 function renderSidebar() {
+  $("#nav-software")?.classList.toggle("on", state.view === "software");
+  $("#nav-storage")?.classList.toggle("on", state.view === "storage");
   const list = $("#soft-list");
   list.innerHTML = "";
   if (!state.software.length) {
@@ -234,6 +242,7 @@ function currentSoft() {
 }
 
 async function selectSoft(id) {
+  state.view = "software";
   state.currentSoftId = id;
   state.version = null;
   state.config = null;
@@ -290,6 +299,7 @@ function renderEmptyContent() {
 }
 
 function renderContent() {
+  if (state.view === "storage") { renderStoragePage(); return; }
   const soft = currentSoft();
   if (!soft) { renderEmptyContent(); return; }
   const detail = state.detail;
@@ -310,6 +320,7 @@ function renderContent() {
             ${state.version ? `<span class="badge ok" style="margin-left:8px">当前 ${esc(state.version)}</span>` : ""}
           </div>
           <div class="meta">${esc(soft.storageName || "")} · <span class="code-chip" id="appkey-chip">${esc(soft.app_key)}</span></div>
+          ${detail?.software?.storageRevoked ? `<div class="banner warn">当前库已不可用，客户端仍能下载旧版本；要发新版本请点「新建版本」选择新的库并重新上传。</div>` : ""}
         </div>
         <div class="actions">
           <button class="btn btn-sm btn-primary" id="btn-new-version">＋ 新建版本</button>
@@ -614,7 +625,7 @@ function openSoftModal() {
   $("#soft-error").style.display = "none";
   const select = $("#soft-storage");
   select.innerHTML = state.storages
-    .map((s) => `<option value="${s.id}"${s.isPublic ? "" : ""}>${esc(s.name)}${s.isPublic ? "（公共）" : ""}${s.quota?.unlimited ? "" : ""}</option>`)
+    .map((s) => `<option value="${s.id}">${esc(storeLabel(s))}</option>`)
     .join("");
   if (!state.storages.length) {
     select.innerHTML = `<option value="">还没有可用的库，先去「库管理」新建</option>`;
@@ -667,8 +678,27 @@ function openVersionModal() {
   select.innerHTML = `<option value="">全新版本（空）</option>` +
     versions.map((v) => `<option value="${esc(v.version)}">复制 ${esc(v.version)}</option>`).join("");
   if (versions.length) select.value = versions[0].version;
+
+  const storeSelect = $("#version-storage");
+  storeSelect.innerHTML = state.storages
+    .map((s) => `<option value="${s.id}">${esc(storeLabel(s))}</option>`)
+    .join("");
+  const currentAccessible = state.storages.some((s) => s.id === soft.storage_id);
+  if (currentAccessible) storeSelect.value = String(soft.storage_id);
+
+  const syncCopy = () => {
+    const same = Number(storeSelect.value) === soft.storage_id;
+    select.disabled = !same;
+    if (!same) select.value = "";
+    $("#copy-hint").textContent = same
+      ? "选一个旧版本会复制它的全部文件（共享存储对象，不重复占空间）"
+      : "换了库：旧文件在新库里不存在，只能全新上传";
+  };
+  storeSelect.onchange = syncCopy;
+  syncCopy();
+
   $("#version-hint").textContent = versions.length
-    ? `当前最高版本 ${versions[0].version}，新版本必须更大`
+    ? `当前最高版本 ${versions[0].version}，新版本必须更大${currentAccessible ? "" : "；当前库已不可用，请选择新的库"}`
     : "这是第一个版本，1.0.0 起步";
   openOverlay("#version-modal");
   setTimeout(() => form.version.focus(), 50);
@@ -688,6 +718,7 @@ async function submitVersion(event) {
       body: {
         version: form.version.value.trim(),
         copyFrom: form.copyFrom.value || "",
+        storageId: Number(form.storageId.value) || undefined,
         log: form.log.value.trim(),
       },
     });
@@ -739,7 +770,110 @@ async function deleteSoftware() {
   } catch (err) { toast(err.message, "err"); }
 }
 
-/* ---------------- 库管理 ---------------- */
+/* ---------------- 存储管理 ---------------- */
+function renderStoragePage() {
+  $("#page-title").textContent = "存储管理";
+  $("#quota-chip").innerHTML = `<span class="dot"></span> 共 ${state.storages.length} 个库`;
+  const rows = state.storages.map((s) => {
+    const access = s.access === "owner" ? "我的" : s.access === "granted" ? "已授权" : s.isPublic ? "公共" : "-";
+    const canManage = s.access === "owner";
+    return `<tr>
+      <td>${esc(s.name)}<div class="sub">${esc(s.slug)}</div></td>
+      <td>${esc(s.bucket)}</td>
+      <td><span class="badge ${s.isPublic ? "pub" : ""}">${s.isPublic ? "公共" : access}</span></td>
+      <td class="mono">${s.quota?.unlimited ? "不限" : `${fmtBytes(s.quota?.usedBytes || 0)} / ${fmtBytes(s.quota?.quotaBytes || 0)}`}</td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-sm" data-test="${s.id}">测试</button>
+        ${canManage && !s.isPublic ? `<button class="btn btn-sm" data-grant="${s.id}">授权用户</button>` : ""}
+        ${canManage ? `<button class="btn btn-sm" data-edit="${s.id}">编辑</button><button class="btn btn-sm btn-danger" data-del="${s.id}">删除</button>` : ""}
+      </td>
+    </tr>`;
+  }).join("");
+
+  $("#content").innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div><div class="title">我的存储</div><div class="meta">公共库所有人可用；私有库可授权给指定用户</div></div>
+        <div class="actions"><button class="btn btn-sm btn-primary" id="storage-add">＋ 新建库</button></div>
+      </div>
+      ${rows.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>名称</th><th>Bucket</th><th>类型</th><th>配额</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>` : `<div class="empty"><div class="ico-big">${ICONS.cloud}</div><p>还没有库，先新建一个</p></div>`}
+    </div>`;
+
+  $("#storage-add").onclick = () => openStoreModal();
+  $$("#content [data-test]").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const res = await api(`/api/storages/${b.dataset.test}/test`, { method: "POST", body: {} });
+        if (res.connected) toast(`连接正常（${res.ms}ms）`, "ok");
+        else toast(`连接失败：${res.message}`, "err");
+      } catch (err) { toast(err.message, "err"); }
+      b.disabled = false;
+    };
+  });
+  $$("#content [data-grant]").forEach((b) => {
+    b.onclick = () => openGrants(state.storages.find((s) => String(s.id) === b.dataset.grant));
+  });
+  $$("#content [data-edit]").forEach((b) => {
+    b.onclick = () => openStoreModal(state.storages.find((s) => String(s.id) === b.dataset.edit));
+  });
+  $$("#content [data-del]").forEach((b) => {
+    b.onclick = async () => {
+      const store = state.storages.find((s) => String(s.id) === b.dataset.del);
+      const ok = await confirmDialog("删除库", `确定删除「${store.name}」吗？库里有软件时不能删除。`);
+      if (!ok) return;
+      try {
+        await api(`/api/storages/${store.id}`, { method: "DELETE" });
+        toast("库已删除", "ok");
+        const me = await api("/api/me");
+        state.storages = me.storages || [];
+        renderStoragePage();
+      } catch (err) { toast(err.message, "err"); }
+    };
+  });
+}
+
+async function openGrants(store) {
+  if (!store) return;
+  const body = $("#grant-body");
+  $("#grant-title").textContent = `授权「${store.name}」给用户`;
+  body.innerHTML = renderSkeleton();
+  openOverlay("#grant-modal");
+  try {
+    const data = await api(`/api/admin/storages/${store.id}/grants`);
+    body.innerHTML = `
+      <p class="hint" style="margin-top:0">勾选后该用户可以在「新建软件 / 新建版本」里选择这个库。取消授权后，用这个库的软件不能发新版本，已上传的文件仍可下载。</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>用户</th><th>状态</th><th>授权</th></tr></thead>
+        <tbody>${data.users.map((u) => `<tr>
+          <td>${esc(u.username)}</td>
+          <td>${u.status === "active" ? "正常" : "已停用"}</td>
+          <td><input type="checkbox" data-grant-user="${u.userId}" ${u.granted ? "checked" : ""}></td>
+        </tr>`).join("")}</tbody></table></div>`;
+    body.querySelectorAll("[data-grant-user]").forEach((cb) => {
+      cb.onchange = async () => {
+        try {
+          await api(`/api/admin/storages/${store.id}/grants`, {
+            method: "POST",
+            body: { userId: Number(cb.dataset.grantUser), granted: cb.checked },
+          });
+          toast(cb.checked ? "已授权" : "已取消授权", "ok");
+          const me = await api("/api/me");
+          state.storages = me.storages || [];
+        } catch (err) {
+          cb.checked = !cb.checked;
+          toast(err.message, "err");
+        }
+      };
+    });
+  } catch (err) {
+    body.innerHTML = `<div class="empty"><p>${esc(err.message)}</p></div>`;
+  }
+}
+
+/* ---------------- 库管理（弹窗，兼容旧入口） ---------------- */
 async function openLibraries() {
   $("#user-menu").classList.add("hidden");
   const body = $("#libs-body");
@@ -867,7 +1001,8 @@ async function submitStore(event) {
     toast(state.editingStore ? "已保存" : "库已创建", "ok");
     const me = await api("/api/me");
     state.storages = me.storages || [];
-    await openLibraries();
+    if (state.view === "storage") renderStoragePage();
+    else await openLibraries();
   } catch (err) {
     errBox.textContent = err.message;
     errBox.style.display = "block";
@@ -1050,7 +1185,9 @@ function bind() {
   $("#version-form").onsubmit = submitVersion;
   $("#libs-add").onclick = () => { closeOverlay("#libs-modal"); openStoreModal(); };
   $("#store-form").onsubmit = submitStore;
-  $("#menu-libs").onclick = openLibraries;
+  $("#menu-libs").onclick = () => { $("#user-menu").classList.add("hidden"); state.view = "storage"; renderSidebar(); renderContent(); };
+  $("#nav-software").onclick = () => { state.view = "software"; renderSidebar(); renderContent(); };
+  $("#nav-storage").onclick = () => { state.view = "storage"; renderSidebar(); renderContent(); };
   $("#menu-users").onclick = openUsers;
   $("#menu-quotas").onclick = openQuotas;
   $("#menu-audit").onclick = openAudit;

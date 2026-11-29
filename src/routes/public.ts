@@ -63,11 +63,11 @@ type Resolved = {
 async function resolve(appKey: string, requestedVersion?: string | null): Promise<Resolved> {
   const soft = getSoftwareByAppKey(appKey);
   if (soft) {
-    const storage = getStorageOrThrow(soft.storage_id);
     const versions = listVersions(soft);
     if (!versions.length) throw notFound("这个软件还没有版本", "NO_VERSION");
     const picked = requestedVersion ? versions.find((v) => v.version === requestedVersion) : versions[0];
     if (!picked) throw notFound("版本不存在", "VERSION_NOT_FOUND");
+    const storage = getStorageOrThrow(picked.storage_id ?? soft.storage_id);
     const cfg = await readVersionConfig(storage, soft.id, picked.version);
     return {
       storage,

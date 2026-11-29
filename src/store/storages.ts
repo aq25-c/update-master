@@ -64,9 +64,10 @@ export function listStorages(userId: number): Array<StorageRow & { usedBytes: nu
     .prepare(
       `SELECT * FROM storages
        WHERE is_public = 1 OR owner_id = ?
-       ORDER BY is_public DESC, id ASC`,
+          OR id IN (SELECT storage_id FROM storage_grants WHERE user_id = ?)
+       ORDER BY is_public DESC, owner_id IS NOT NULL, id ASC`,
     )
-    .all(userId) as StorageRow[];
+    .all(userId, userId) as StorageRow[];
   return rows.map((row) => {
     const used = db
       .prepare("SELECT used_bytes FROM usage WHERE storage_id = ? AND user_id = ?")
@@ -102,7 +103,44 @@ export function getStorageOrThrow(id: number): StorageRow {
 }
 
 export function canUse(row: StorageRow, userId: number): boolean {
-  return row.is_public === 1 || row.owner_id === userId;
+  if (row.is_public === 1 || row.owner_id === userId) return true;
+  const grant = db
+    .prepare("SELECT 1 FROM storage_grants WHERE storage_id = ? AND user_id = ?")
+    .get(row.id, userId);
+  return !!grant;
+}
+
+/** 管理员把自己的私有库（或公共库）授权给指定用户 */
+export function grantStorage(storageId: number, userId: number, grantedBy: number): void {
+  const row = getStorageOrThrow(storageId);
+  if (row.is_public === 0 && row.owner_id !== grantedBy) {
+    throw forbidden("只能授权自己的库", "NOT_STORAGE_OWNER");
+  }
+  db.prepare(
+    `INSERT INTO storage_grants (storage_id, user_id, granted_by, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(storage_id, user_id) DO NOTHING`,
+  ).run(storageId, userId, grantedBy, nowIso());
+}
+
+export function revokeStorageGrant(storageId: number, userId: number): void {
+  db.prepare("DELETE FROM storage_grants WHERE storage_id = ? AND user_id = ?").run(storageId, userId);
+}
+
+export function listGrants(storageId: number): Array<{ userId: number; username: string; createdAt: string }> {
+  return db
+    .prepare(
+      `SELECT g.user_id AS userId, u.username, g.created_at AS createdAt
+       FROM storage_grants g JOIN users u ON u.id = g.user_id
+       WHERE g.storage_id = ? ORDER BY u.id`,
+    )
+    .all(storageId) as Array<{ userId: number; username: string; createdAt: string }>;
+}
+
+export function storageAccess(userId: number, row: StorageRow): "owner" | "public" | "granted" | "none" {
+  if (row.owner_id === userId) return "owner";
+  if (row.is_public === 1) return "public";
+  if (canUse(row, userId)) return "granted";
+  return "none";
 }
 
 export function requireStorageAccess(id: number, userId: number, write: boolean): StorageRow {
@@ -285,6 +323,7 @@ export function storageView(row: StorageRow, userId: number) {
     prefix: row.prefix,
     publicUrl: row.public_url,
     isPublic: row.is_public === 1,
+    access: storageAccess(userId, row),
     forcePathStyle: row.force_path_style === 1,
     ownerId: row.owner_id,
     createdAt: row.created_at,

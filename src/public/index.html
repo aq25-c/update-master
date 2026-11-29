@@ -51,6 +51,10 @@
 <section id="app" class="app hidden">
   <aside class="sidebar" id="sidebar">
     <div class="brand"><span class="logo" data-icon="logo"></span> 程序更新大师</div>
+    <div class="side-nav">
+      <button class="side-nav-item on" id="nav-software">软件管理</button>
+      <button class="side-nav-item" id="nav-storage">存储管理</button>
+    </div>
     <div class="side-label">我的软件</div>
     <div class="side-list" id="soft-list"></div>
     <div style="padding:8px 12px 12px;">
@@ -121,11 +125,16 @@
           <div class="hint" id="version-hint"></div>
         </div>
         <div class="field">
+          <label>这个版本存放在哪个库</label>
+          <select name="storageId" id="version-storage"></select>
+          <div class="hint">换库时必须全新上传，不能复制旧文件；旧版本文件仍可下载</div>
+        </div>
+        <div class="field">
           <label>文件来源</label>
           <select name="copyFrom">
             <option value="">全新版本（空）</option>
           </select>
-          <div class="hint">选一个旧版本会复制它的全部文件（共享存储对象，不重复占空间）</div>
+          <div class="hint" id="copy-hint">选一个旧版本会复制它的全部文件（共享存储对象，不重复占空间）</div>
         </div>
         <div class="field"><label>这一版更新了什么（可选）</label><textarea name="log" rows="3" maxlength="5000"></textarea></div>
         <div id="version-error" class="hint" style="color:var(--danger); display:none;"></div>
@@ -135,6 +144,15 @@
         <button type="submit" class="btn btn-primary" id="version-save">创建版本</button>
       </footer>
     </form>
+  </div>
+</div>
+
+<!-- 授权用户 -->
+<div class="overlay" id="grant-modal">
+  <div class="modal">
+    <header><h3 id="grant-title">授权用户</h3><button class="x" data-close>✕</button></header>
+    <div class="body" id="grant-body"></div>
+    <footer><button class="btn btn-ghost" data-close>关闭</button></footer>
   </div>
 </div>
 

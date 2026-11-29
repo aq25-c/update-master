@@ -266,6 +266,17 @@ td .sub { display: block; color: var(--text-3); font-size: 11px; margin-top: 2px
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .menu button:hover { background: var(--bg-soft); }
 
+.side-nav { display: grid; gap: 2px; padding: 4px 10px 10px; }
+.side-nav-item {
+  text-align: left; border: 0; background: transparent; color: var(--text-2);
+  padding: 9px 12px; border-radius: 10px; cursor: pointer; font-size: 13px; transition: .15s;
+}
+.side-nav-item:hover { background: var(--bg-soft); color: var(--text); }
+.side-nav-item.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+.banner { margin-top: 10px; padding: 9px 12px; border-radius: 10px; font-size: 12px; line-height: 1.5; }
+.banner.warn { background: var(--warn-soft); color: var(--warn); }
+
 /* ---------- 版本条 ---------- */
 .version-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
 .version-list { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0; flex: 1; }

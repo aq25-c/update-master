@@ -1,8 +1,8 @@
 /**
- * 软件优先接口：软件 → 版本 → 文件。
- * 版本号只能向上；新版本可复制旧版本（对象共享，不重复占空间）。
+ * 软件 → 版本 → 文件 的接口。
+ * 版本可以换库：换库时必须全新上传，旧版本的文件仍可下载。
  */
-import { badRequest, bodyBool, bodyInt, bodyStr, created, forbidden, notFound, ok, clientIp } from "../http.ts";
+import { badRequest, bodyInt, bodyStr, clientIp, created, forbidden, notFound, ok } from "../http.ts";
 import type { Ctx, Route } from "../http.ts";
 import { requireUser } from "../auth.ts";
 import { canUse, getStorageOrThrow, s3For } from "../store/storages.ts";
@@ -12,7 +12,6 @@ import {
   addVersion,
   appendFile,
   assertVersionFormat,
-  compareVersion,
   configKeyOf,
   createSoftware,
   deleteSoftware,
@@ -27,6 +26,7 @@ import {
   removeFile,
   requiresSoftwareAccess,
   sanitizePath,
+  storageOfVersion,
   storedName,
   writeVersionConfig,
 } from "../store/software.ts";
@@ -44,16 +44,23 @@ function loadSoft(ctx: Ctx): Scoped {
   if (!soft) throw notFound("软件不存在", "SOFTWARE_NOT_FOUND");
   requiresSoftwareAccess(soft, user.id, user.role === "owner");
   const storage = getStorageOrThrow(soft.storage_id);
-  if (!canUse(storage, user.id)) throw notFound("库不存在", "STORAGE_NOT_FOUND");
   return { userId: user.id, username: user.username, isOwner: user.role === "owner", soft, storage };
 }
 
-function versionOf(ctx: Ctx) {
-  return assertVersionFormat(ctx.params.version);
+/** 访问某个版本必须能看到它所在的库 */
+function versionScope(ctx: Ctx): Scoped & { version: string; versionStorage: StorageRow } {
+  const base = loadSoft(ctx);
+  const version = assertVersionFormat(ctx.params.version);
+  const row = getVersion(base.soft.id, version);
+  if (!row) throw notFound("版本不存在", "VERSION_NOT_FOUND");
+  const versionStorage = storageOfVersion(base.soft, version);
+  if (!canUse(versionStorage, base.userId)) {
+    throw forbidden("这个版本所在的库已不可用，请联系管理员", "STORAGE_REVOKED");
+  }
+  return { ...base, version, versionStorage };
 }
 
 export function registerSoftwareRoutes(routes: Route[]): void {
-  /* ---------- 软件 ---------- */
   routes.push({
     method: "GET",
     pattern: "/api/software",
@@ -73,16 +80,13 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const user = requireUser(ctx);
       const storageId = bodyInt(ctx.body, "storageId", { min: 1 });
       const storage = getStorageOrThrow(storageId);
-      if (!canUse(storage, user.id)) throw notFound("库不存在", "STORAGE_NOT_FOUND");
-      if (storage.is_public === 0 && storage.owner_id !== user.id) throw forbidden("无权使用这个库");
+      if (!canUse(storage, user.id)) throw notFound("库不存在或未授权", "STORAGE_NOT_FOUND");
 
       const name = bodyStr(ctx.body, "name", { min: 1, max: 60 });
       const version = bodyStr(ctx.body, "version", { min: 1, max: 20 });
-      const desc = bodyStr(ctx.body, "desc", { required: false, max: 500 });
       const log = bodyStr(ctx.body, "log", { required: false, max: 5000 });
-      if (desc) {
-        /* 描述暂时只落审计，配置里保留 info 字段由版本承载 */
-      }
+      const desc = bodyStr(ctx.body, "desc", { required: false, max: 500 });
+
       const result = await createSoftware(user.id, storage, { name, version, desc, log });
       invalidateSoftwareCache(storage.id);
       audit({
@@ -107,16 +111,22 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     pattern: "/api/software/:softId",
     auth: "user",
     handler: (ctx) => {
-      const { soft, storage } = loadSoft(ctx);
+      const { soft, storage, userId } = loadSoft(ctx);
       const versions = listVersions(soft);
+      const revoked = !canUse(storage, userId);
       return ok({
-        software: { ...soft, storageName: storage.name, storageSlug: storage.slug },
-        versions: versions.map((v) => ({
-          version: v.version,
-          createdAt: v.created_at,
-          copiedFrom: v.copied_from,
-          configKey: v.config_key,
-        })),
+        software: { ...soft, storageName: storage.name, storageSlug: storage.slug, storageRevoked: revoked },
+        versions: versions.map((v) => {
+          const s = getStorageOrThrow(v.storage_id ?? soft.storage_id);
+          return {
+            version: v.version,
+            createdAt: v.created_at,
+            copiedFrom: v.copied_from,
+            storageId: s.id,
+            storageName: s.name,
+            storageAvailable: canUse(s, userId),
+          };
+        }),
         latestVersion: versions[0]?.version ?? null,
       });
     },
@@ -127,10 +137,29 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     pattern: "/api/software/:softId",
     auth: "user",
     handler: async (ctx) => {
-      const { soft, storage, userId, username } = loadSoft(ctx);
-      const result = await deleteSoftware(soft, storage);
-      if (storage.is_public === 1 && result.freedBytes > 0) addUsage(storage.id, userId, -result.freedBytes);
-      invalidateSoftwareCache(storage.id);
+      const { soft, userId, username } = loadSoft(ctx);
+      // 先按库统计，删完再按库扣额度
+      const perStorage = new Map<number, number>();
+      const seen = new Set<string>();
+      for (const row of listVersions(soft)) {
+        const store = getStorageOrThrow(row.storage_id ?? soft.storage_id);
+        try {
+          const cfg = await readVersionConfig(store, soft.id, row.version);
+          for (const f of cfg.files ?? []) {
+            if (!f.storageKey || seen.has(f.storageKey)) continue;
+            seen.add(f.storageKey);
+            perStorage.set(store.id, (perStorage.get(store.id) ?? 0) + Number(f.size ?? 0));
+          }
+        } catch {
+          /* 忽略 */
+        }
+      }
+      const result = await deleteSoftware(soft);
+      for (const [storageId, bytes] of perStorage) {
+        const store = getStorageOrThrow(storageId);
+        if (store.is_public === 1 && bytes > 0) addUsage(storageId, userId, -bytes);
+      }
+      invalidateSoftwareCache();
       audit({
         actorId: userId,
         actorName: username,
@@ -153,13 +182,24 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const { soft, storage, userId, username } = loadSoft(ctx);
       const version = bodyStr(ctx.body, "version", { min: 1, max: 20 });
       const copyFromRaw = bodyStr(ctx.body, "copyFrom", { required: false, max: 20 });
-      const copyFrom = copyFromRaw || listVersions(soft)[0]?.version || null;
+      const storageIdRaw = ctx.body.storageId === undefined ? 0 : bodyInt(ctx.body, "storageId", { min: 1 });
+
+      let target = storage;
+      if (storageIdRaw && storageIdRaw !== storage.id) {
+        target = getStorageOrThrow(storageIdRaw);
+        if (!canUse(target, userId)) throw forbidden("无权使用这个库", "STORAGE_NOT_AUTHORIZED");
+      } else if (!canUse(storage, userId)) {
+        throw forbidden("当前库已不可用，请选择新的库后重新上传", "STORAGE_REVOKED");
+      }
+
+      const copyFrom = copyFromRaw || (target.id === storage.id ? listVersions(soft)[0]?.version ?? null : null);
       const result = await addVersion(soft, storage, {
         version,
         copyFrom,
         log: bodyStr(ctx.body, "log", { required: false, max: 5000 }),
+        storage: target,
       });
-      invalidateSoftwareCache(storage.id);
+      invalidateSoftwareCache();
       audit({
         actorId: userId,
         actorName: username,
@@ -167,9 +207,13 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         targetType: "version",
         targetId: `${soft.app_key}:${version}`,
         ip: clientIp(ctx.req),
-        detail: { copyFrom, files: result.config.files.length },
+        detail: { copyFrom, files: result.config.files.length, storage: target.name },
       });
-      return created({ version: result.version, config: result.config });
+      return created({
+        version: result.version,
+        config: result.config,
+        storage: { id: target.id, name: target.name, slug: target.slug },
+      });
     },
   });
 
@@ -178,11 +222,12 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     pattern: "/api/software/:softId/versions/:version",
     auth: "user",
     handler: async (ctx) => {
-      const { soft, storage, userId, username } = loadSoft(ctx);
-      const version = versionOf(ctx);
-      const result = await deleteVersion(soft, storage, version);
-      if (storage.is_public === 1 && result.freedBytes > 0) addUsage(storage.id, userId, -result.freedBytes);
-      invalidateSoftwareCache(storage.id);
+      const { soft, userId, username } = loadSoft(ctx);
+      const version = assertVersionFormat(ctx.params.version);
+      const store = storageOfVersion(soft, version);
+      const result = await deleteVersion(soft, version);
+      if (store.is_public === 1 && result.freedBytes > 0) addUsage(store.id, userId, -result.freedBytes);
+      invalidateSoftwareCache();
       audit({
         actorId: userId,
         actorName: username,
@@ -201,17 +246,32 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     pattern: "/api/software/:softId/versions/:version/config",
     auth: "user",
     handler: async (ctx) => {
-      const { soft, storage, userId } = loadSoft(ctx);
-      const version = versionOf(ctx);
+      const { soft, userId } = loadSoft(ctx);
+      const version = assertVersionFormat(ctx.params.version);
       const row = getVersion(soft.id, version);
       if (!row) throw notFound("版本不存在", "VERSION_NOT_FOUND");
-      const cfg = await readVersionConfig(storage, soft.id, version);
+      const store = storageOfVersion(soft, version);
+      const available = canUse(store, userId);
+      if (!available) {
+        return ok({
+          software: soft,
+          appKey: soft.app_key,
+          version,
+          config: { softwareId: soft.id, version, name: soft.name, files: [] },
+          storage: { id: store.id, name: store.name, slug: store.slug, available: false },
+          quota: null,
+          maxFileBytes: config.maxFileBytes,
+          warning: "这个版本所在的库已不可用，文件无法列出；请新建版本并选择新的库",
+        });
+      }
+      const cfg = await readVersionConfig(store, soft.id, version);
       return ok({
         software: soft,
         appKey: soft.app_key,
         version,
         config: cfg,
-        quota: storage.is_public === 1 ? quotaSummary(storage.id, userId) : null,
+        storage: { id: store.id, name: store.name, slug: store.slug, available: true },
+        quota: store.is_public === 1 ? quotaSummary(store.id, userId) : null,
         maxFileBytes: config.maxFileBytes,
       });
     },
@@ -222,17 +282,18 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     pattern: "/api/software/:softId/versions/:version",
     auth: "user",
     handler: async (ctx) => {
-      const { soft, storage, userId, username } = loadSoft(ctx);
-      const version = versionOf(ctx);
-      const cfg = await readVersionConfig(storage, soft.id, version);
+      const { soft, userId, username } = loadSoft(ctx);
+      const version = assertVersionFormat(ctx.params.version);
+      const store = storageOfVersion(soft, version);
+      const cfg = await readVersionConfig(store, soft.id, version);
       if (ctx.body.log !== undefined) cfg.log = bodyStr(ctx.body, "log", { required: false, max: 20000 });
       if (ctx.body.styleType !== undefined) {
         const style = bodyInt(ctx.body, "styleType", { min: 0 });
         if (style > 1) throw badRequest("styleType 只能是 0 或 1");
         cfg.styleType = style;
       }
-      await writeVersionConfig(storage, soft.id, cfg);
-      invalidateSoftwareCache(storage.id);
+      await writeVersionConfig(store, soft.id, cfg);
+      invalidateSoftwareCache();
       audit({
         actorId: userId,
         actorName: username,
@@ -253,9 +314,11 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     auth: "user",
     limit: 120,
     handler: async (ctx) => {
-      const { soft, storage, userId } = loadSoft(ctx);
-      const version = versionOf(ctx);
+      const { soft, userId } = loadSoft(ctx);
+      const version = assertVersionFormat(ctx.params.version);
       if (!getVersion(soft.id, version)) throw notFound("版本不存在", "VERSION_NOT_FOUND");
+      const store = storageOfVersion(soft, version);
+      if (!canUse(store, userId)) throw forbidden("这个版本所在的库已不可用", "STORAGE_REVOKED");
 
       const size = bodyInt(ctx.body, "size", { min: 1 });
       const md5 = bodyStr(ctx.body, "md5", { min: 16, max: 64 });
@@ -263,13 +326,13 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const name = storedName(md5);
       const relPath = dir ? `${dir}/${name}` : name;
       const storageKey = objectKeyOf(soft.id, version, relPath);
-      const reservation = storage.is_public === 1 ? reserve(userId, storage.id, size) : null;
+      const reservation = store.is_public === 1 ? reserve(userId, store.id, size) : null;
 
       return ok({
         reservationId: reservation?.id ?? "",
         storageKey,
         fileName: relPath,
-        url: s3For(storage).presignPut(storageKey, 3600),
+        url: s3For(store).presignPut(storageKey, 3600),
         expiresIn: 3600,
       });
     },
@@ -281,9 +344,10 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     auth: "user",
     limit: 120,
     handler: async (ctx) => {
-      const { soft, storage, userId, username } = loadSoft(ctx);
-      const version = versionOf(ctx);
+      const { soft, userId, username } = loadSoft(ctx);
+      const version = assertVersionFormat(ctx.params.version);
       if (!getVersion(soft.id, version)) throw notFound("版本不存在", "VERSION_NOT_FOUND");
+      const store = storageOfVersion(soft, version);
 
       const reservationId = bodyStr(ctx.body, "reservationId", { required: false, max: 64 });
       const storageKey = bodyStr(ctx.body, "storageKey", { min: 1, max: 400 });
@@ -294,7 +358,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
 
       if (!storageKey.startsWith(`UPdate/${soft.id}/${version}/`)) throw badRequest("存储路径不匹配");
 
-      const head = await s3For(storage).head(storageKey);
+      const head = await s3For(store).head(storageKey);
       if (!head) {
         if (reservationId) release(reservationId, userId);
         throw badRequest("对象还没上传成功，请重试", "OBJECT_MISSING");
@@ -303,10 +367,9 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         if (reservationId) release(reservationId, userId);
         throw badRequest(`大小不一致：服务器看到 ${head.size} 字节，声明 ${size} 字节`, "SIZE_MISMATCH");
       }
-
-      if (storage.is_public === 1) {
+      if (store.is_public === 1) {
         if (reservationId) commit(reservationId, userId);
-        else addUsage(storage.id, userId, size);
+        else addUsage(store.id, userId, size);
       }
 
       const file: ConfigFile = {
@@ -319,8 +382,8 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         md5,
         storageKey,
       };
-      const { config: cfg, index } = await appendFile(storage, soft.id, version, file);
-      invalidateSoftwareCache(storage.id);
+      const { config: cfg, index } = await appendFile(store, soft.id, version, file);
+      invalidateSoftwareCache();
       audit({
         actorId: userId,
         actorName: username,
@@ -330,7 +393,12 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         ip: clientIp(ctx.req),
         detail: { originalFileName, size, md5 },
       });
-      return ok({ file, index, quota: quotaSummary(storage.id, userId), files: cfg.files.length });
+      return ok({
+        file,
+        index,
+        quota: store.is_public === 1 ? quotaSummary(store.id, userId) : null,
+        files: cfg.files.length,
+      });
     },
   });
 
@@ -351,15 +419,18 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     pattern: "/api/software/:softId/versions/:version/files/:index",
     auth: "user",
     handler: async (ctx) => {
-      const { soft, storage } = loadSoft(ctx);
-      const file = await patchFile(storage, soft.id, versionOf(ctx), Number(ctx.params.index), {
+      const { soft, userId } = loadSoft(ctx);
+      const version = assertVersionFormat(ctx.params.version);
+      const store = storageOfVersion(soft, version);
+      if (!canUse(store, userId)) throw forbidden("库已不可用", "STORAGE_REVOKED");
+      const file = await patchFile(store, soft.id, version, Number(ctx.params.index), {
         active: ctx.body.active === undefined ? undefined : ctx.body.active === true || ctx.body.active === "true",
         selfExtracting:
           ctx.body.selfExtracting === undefined
             ? undefined
             : ctx.body.selfExtracting === true || ctx.body.selfExtracting === "true",
       });
-      invalidateSoftwareCache(storage.id);
+      invalidateSoftwareCache();
       return ok({ file });
     },
   });
@@ -369,11 +440,13 @@ export function registerSoftwareRoutes(routes: Route[]): void {
     pattern: "/api/software/:softId/versions/:version/files/:index",
     auth: "user",
     handler: async (ctx) => {
-      const { soft, storage, userId, username } = loadSoft(ctx);
-      const version = versionOf(ctx);
-      const result = await removeFile(storage, soft.id, version, Number(ctx.params.index));
-      if (storage.is_public === 1 && result.objectDeleted) addUsage(storage.id, userId, -Number(result.removed.size ?? 0));
-      invalidateSoftwareCache(storage.id);
+      const { soft, userId, username } = loadSoft(ctx);
+      const version = assertVersionFormat(ctx.params.version);
+      const store = storageOfVersion(soft, version);
+      if (!canUse(store, userId)) throw forbidden("库已不可用", "STORAGE_REVOKED");
+      const result = await removeFile(store, soft.id, version, Number(ctx.params.index));
+      if (store.is_public === 1 && result.objectDeleted) addUsage(store.id, userId, -Number(result.removed.size ?? 0));
+      invalidateSoftwareCache();
       audit({
         actorId: userId,
         actorName: username,
@@ -398,8 +471,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const storage = getStorageOrThrow(Number(ctx.params.id));
       if (!canUse(storage, user.id)) throw notFound("库不存在", "STORAGE_NOT_FOUND");
       const mine = listSoftware(user.id).filter((s) => s.storage_id === storage.id);
-      const pairs = mine.map((s) => ({ soft: s as SoftwareRow, storage }));
-      const map = await actualUsageOfOwner(pairs);
+      const map = await actualUsageOfOwner(mine as SoftwareRow[]);
       const actual = map.get(storage.id) ?? 0;
       const { before, after } = setUsage(storage.id, user.id, actual);
       audit({
@@ -416,14 +488,3 @@ export function registerSoftwareRoutes(routes: Route[]): void {
   });
 }
 
-/** 供 public 路由使用：最新或指定版本 */
-export function resolveVersion(soft: SoftwareRow, requested?: string | null): string | null {
-  const versions = listVersions(soft);
-  if (!versions.length) return null;
-  if (!requested) return versions[0].version;
-  const found = versions.find((v) => v.version === requested);
-  if (!found) return null;
-  return found.version;
-}
-
-export { compareVersion, configKeyOf };
