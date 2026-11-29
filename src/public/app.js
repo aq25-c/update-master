@@ -223,6 +223,7 @@ function renderSidebar() {
   $("#nav-home")?.classList.toggle("on", state.view === "home");
   $("#nav-software")?.classList.toggle("on", state.view === "software");
   $("#nav-storage")?.classList.toggle("on", state.view === "storage");
+  $("#nav-docs")?.classList.toggle("on", state.view === "docs");
 }
 
 function currentSoft() {
@@ -314,6 +315,7 @@ function renderSoftwareList() {
 function renderContent() {
   if (state.view === "home") { renderHome(); return; }
   if (state.view === "storage") { renderStoragePage(); return; }
+  if (state.view === "docs") { renderDocs(); return; }
   const soft = currentSoft();
   if (!soft) { renderSoftwareList(); return; }
   const detail = state.detail;
@@ -783,6 +785,166 @@ async function deleteSoftware() {
     renderSidebar();
     renderContent();
   } catch (err) { toast(err.message, "err"); }
+}
+
+/* ---------------- 接口说明 ---------------- */
+function renderDocs() {
+  $("#page-title").textContent = "接口说明";
+  const host = location.origin;
+  $("#quota-chip").innerHTML = `<span class="dot"></span> 只读文档`;
+  $("#content").innerHTML = `
+  <div class="doc">
+
+    <section class="card doc-section">
+      <div class="card-head"><div><div class="title">更新接口</div><div class="meta">客户端只需要调这一个接口</div></div></div>
+      <div class="card-body">
+        <p class="lead">按程序标识取某个软件的最新版本（或指定版本），返回版本信息、更新日志和每个文件的下载地址。不需要登录，不需要桶的公共读。</p>
+        <div class="doc-code">GET ${host}/api/v1/update/{appKey}?version={version}</div>
+
+        <h4 style="margin:16px 0 8px">请求参数</h4>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>参数</th><th>位置</th><th>必填</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td><code>appKey</code></td><td>路径</td><td>是</td><td>程序标识，格式 <code>库标识-软件ID</code>，例如 <code>lib-a3f9k2-S1001</code>。在软件详情顶部可直接复制。</td></tr>
+            <tr><td><code>version</code></td><td>查询串</td><td>否</td><td>要查询的版本号，如 <code>1.0.0</code>。不传返回当前最高版本。</td></tr>
+          </tbody>
+        </table></div>
+
+        <h4 style="margin:16px 0 8px">返回示例</h4>
+        <pre class="doc-code">{
+  "ok": true,
+  "software": {
+    "id": "S1001",
+    "name": "H8海报大师",
+    "version": "3.2.1",
+    "log": "修复打印偏移",
+    "styleType": 0
+  },
+  "files": [
+    {
+      "path": "bin/1710936000_a3b2c_d41d8cd98f",
+      "name": "setup.exe",
+      "size": 2048000,
+      "md5": "d41d8cd98f00b204e9800998ecf8427e",
+      "selfExtracting": false,
+      "active": true,
+      "url": "https://update.example.com/api/v1/download/eyJrIjoi...",
+      "directUrl": "https://bucket.oss-cn-hangzhou.aliyuncs.com/UPdate/...&X-Amz-Signature=..."
+    }
+  ],
+  "serverTime": "2026-11-29T02:37:40.882Z",
+  "expiresIn": 7200
+}</pre>
+
+        <h4 style="margin:16px 0 8px">返回字段</h4>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>字段</th><th>类型</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td><code>ok</code></td><td>boolean</td><td>成功为 true；失败为 false 且带 <code>error</code>。</td></tr>
+            <tr><td><code>software.id</code></td><td>string</td><td>软件 ID，如 <code>S1001</code>。</td></tr>
+            <tr><td><code>software.name</code></td><td>string</td><td>软件名称。</td></tr>
+            <tr><td><code>software.version</code></td><td>string</td><td>本次返回的版本号（默认最高版本）。</td></tr>
+            <tr><td><code>software.log</code></td><td>string</td><td>该版本的更新日志，可直接展示给用户。</td></tr>
+            <tr><td><code>software.styleType</code></td><td>number</td><td>更新器界面样式：<code>0</code> 进度条，<code>1</code> 表格。</td></tr>
+            <tr><td><code>files[]</code></td><td>array</td><td>该版本启用的文件列表，已过滤掉关闭的文件。</td></tr>
+            <tr><td><code>files[].path</code></td><td>string</td><td>相对路径（<code>/</code> 分隔），可用于还原目录结构。</td></tr>
+            <tr><td><code>files[].name</code></td><td>string</td><td>原始文件名，如 <code>setup.exe</code>。</td></tr>
+            <tr><td><code>files[].size</code></td><td>number</td><td>字节数。</td></tr>
+            <tr><td><code>files[].md5</code></td><td>string</td><td>整文件 MD5，可用于下载后校验（可能为空）。</td></tr>
+            <tr><td><code>files[].selfExtracting</code></td><td>boolean</td><td>是否自解压（仅 .zip 可标记），客户端下完自动解压。</td></tr>
+            <tr><td><code>files[].active</code></td><td>boolean</td><td>是否启用；接口只返回启用的，这里恒为 true。</td></tr>
+            <tr><td><code>files[].url</code></td><td>string</td><td><b>推荐使用</b>。服务端计数后跳转的下载地址，会统计下载次数。</td></tr>
+            <tr><td><code>files[].directUrl</code></td><td>string</td><td>存储的预签名直链，有效期内可直接下载，不计入统计。</td></tr>
+            <tr><td><code>serverTime</code></td><td>string</td><td>服务器时间（ISO 8601，UTC）。</td></tr>
+            <tr><td><code>expiresIn</code></td><td>number</td><td>直链有效期秒数，默认 7200。</td></tr>
+          </tbody>
+        </table></div>
+
+        <h4 style="margin:16px 0 8px">错误码</h4>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>HTTP</th><th>code</th><th>含义</th></tr></thead>
+          <tbody>
+            <tr><td>404</td><td><code>BAD_APP_KEY</code></td><td>程序标识格式不对，应为 库标识-软件ID。</td></tr>
+            <tr><td>404</td><td><code>APP_NOT_FOUND</code></td><td>标识不存在，或软件已删除。</td></tr>
+            <tr><td>404</td><td><code>VERSION_NOT_FOUND</code></td><td>指定的 version 不存在。</td></tr>
+            <tr><td>429</td><td><code>RATE_LIMITED</code></td><td>请求太快，按 IP 限流 120 次/分钟。</td></tr>
+            <tr><td>502</td><td><code>STORAGE_ERROR</code></td><td>存储不可用（AK/网络/CORS 配置问题）。</td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="doc-note" style="margin-top:14px">
+          <span>下载建议：用 <code>url</code> 拿计数统计；断点续传或 CDN 场景可用 <code>directUrl</code>。两个地址都会过期，过期后重新调本接口即可。</span>
+        </div>
+
+        <h4 style="margin:16px 0 8px">调用示例</h4>
+        <pre class="doc-code">// JavaScript
+const res = await fetch("${host}/api/v1/update/lib-a3f9k2-S1001");
+const data = await res.json();
+if (data.ok) {
+  console.log(data.software.name, data.software.version);
+  for (const f of data.files) download(f.url, f.name);
+}
+
+// curl
+curl "${host}/api/v1/update/lib-a3f9k2-S1001?version=1.0.0"</pre>
+      </div>
+    </section>
+
+    <section class="card doc-section" id="doc-s3">
+      <div class="card-head"><div><div class="title">新建 S3 库要配置什么</div><div class="meta">桶不用开公共读，客户端只走上面那个接口</div></div></div>
+      <div class="card-body">
+        <h4 style="margin:0 0 8px">1. 桶权限</h4>
+        <ul style="margin:0 0 14px; padding-left:20px; color:var(--text-2); font-size:13px; line-height:1.9">
+          <li>保持 <b>私有</b>：不要开公共读、公共写，也不要绑公开的静态网站域名。</li>
+          <li>AccessKey 需要这些权限（限定到这个桶即可）：
+            <code class="inline">s3:GetObject</code>、<code class="inline">s3:PutObject</code>、
+            <code class="inline">s3:DeleteObject</code>、<code class="inline">s3:ListBucket</code>。</li>
+          <li>只发布、不删除的账号可以去掉 <code class="inline">DeleteObject</code>，但后台删文件会失败。</li>
+        </ul>
+
+        <h4 style="margin:0 0 8px">2. CORS（浏览器直传必须）</h4>
+        <p class="lead" style="margin-bottom:8px">后台是在浏览器里直接 PUT 到存储的，桶没配 CORS 会报“跨域被拦截”。允许来源填后台域名。</p>
+        <pre class="doc-code">&lt;CORSConfiguration&gt;
+  &lt;CORSRule&gt;
+    &lt;AllowedOrigin&gt;https://update.example.com&lt;/AllowedOrigin&gt;
+    &lt;AllowedMethod&gt;GET&lt;/AllowedMethod&gt;
+    &lt;AllowedMethod&gt;PUT&lt;/AllowedMethod&gt;
+    &lt;AllowedMethod&gt;HEAD&lt;/AllowedMethod&gt;
+    &lt;AllowedHeader&gt;*&lt;/AllowedHeader&gt;
+    &lt;ExposeHeader&gt;ETag&lt;/ExposeHeader&gt;
+    &lt;MaxAgeSeconds&gt;3600&lt;/MaxAgeSeconds&gt;
+  &lt;/CORSRule&gt;
+&lt;/CORSConfiguration&gt;</pre>
+        <p class="lead" style="margin:10px 0 0">MinIO 用 mc 的话：<code class="inline">mc admin config set ALIAS api cors_allow_origin="https://update.example.com"</code>，或在控制台 Bucket → CORS 里加同样的规则。</p>
+
+        <h4 style="margin:18px 0 8px">3. Endpoint / Region / Path-Style</h4>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>存储</th><th>Endpoint 示例</th><th>Region</th><th>Path-Style</th></tr></thead>
+          <tbody>
+            <tr><td>阿里云 OSS</td><td><code>https://oss-cn-hangzhou.aliyuncs.com</code></td><td><code>oss-cn-hangzhou</code></td><td>关</td></tr>
+            <tr><td>腾讯云 COS</td><td><code>https://cos.ap-guangzhou.myqcloud.com</code></td><td><code>ap-guangzhou</code></td><td>关</td></tr>
+            <tr><td>MinIO / 自建</td><td><code>http://192.168.1.10:9000</code></td><td>随意，如 <code>us-east-1</code></td><td><b>开</b></td></tr>
+          </tbody>
+        </table></div>
+
+        <h4 style="margin:18px 0 8px">4. 常见报错对照</h4>
+        <div class="table-wrap"><table class="doc-table">
+          <thead><tr><th>现象</th><th>多半是</th></tr></thead>
+          <tbody>
+            <tr><td>测试连接 403 / AccessDenied</td><td>AK 没权限，或桶策略拒绝；确认给了 ListBucket。</td></tr>
+            <tr><td>SignatureDoesNotMatch</td><td>SecretKey 填错，或 Region 与 Endpoint 地域不一致。</td></tr>
+            <tr><td>上传报“跨域被拦截”</td><td>桶没配 CORS，或 AllowedOrigin 不是当前后台域名。</td></tr>
+            <tr><td>上传 404 / NoSuchBucket</td><td>Bucket 名拼错，或 Endpoint 用了内网地址、服务端访问不到。</td></tr>
+            <tr><td>下载 403</td><td>预签名过期（默认 2 小时），重新调更新接口。</td></tr>
+          </tbody>
+        </table></div>
+
+        <div class="doc-note warn" style="margin-top:14px">
+          <span>本地库不需要这些：文件存在服务器磁盘，上传下载都走本服务，同样只用上面的更新接口。</span>
+        </div>
+      </div>
+    </section>
+  </div>`;
 }
 
 /* ---------------- 首页 ---------------- */
@@ -1330,6 +1492,8 @@ function bind() {
   $("#nav-home").onclick = () => { state.view = "home"; renderSidebar(); renderContent(); };
   $("#nav-software").onclick = () => { state.view = "software"; state.currentSoftId = null; renderSidebar(); renderContent(); };
   $("#nav-storage").onclick = () => { state.view = "storage"; renderSidebar(); renderContent(); };
+  $("#nav-docs").onclick = () => { state.view = "docs"; renderSidebar(); $("#content").scrollTop = 0; renderContent(); };
+  $("#store-docs-link").onclick = () => { closeOverlay("#store-modal"); state.view = "docs"; renderSidebar(); renderContent(); };
   $("#menu-users").onclick = openUsers;
   $("#menu-quotas").onclick = openQuotas;
   $("#menu-audit").onclick = openAudit;

@@ -277,6 +277,29 @@ td .sub { display: block; color: var(--text-3); font-size: 11px; margin-top: 2px
 .banner { margin-top: 10px; padding: 9px 12px; border-radius: 10px; font-size: 12px; line-height: 1.5; }
 .banner.warn { background: var(--warn-soft); color: var(--warn); }
 
+/* ---------- 接口说明 ---------- */
+.doc { display: grid; gap: 16px; }
+.doc-section h3 { margin: 0 0 6px; font-size: 16px; }
+.doc-section .lead { color: var(--text-2); font-size: 13px; margin: 0 0 12px; }
+.doc-code {
+  background: #0f1116; color: #d7dce6; border-radius: 10px; padding: 14px 16px;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-x: auto; white-space: pre;
+}
+[data-theme="light"] .doc-code { background: #1b1e26; }
+.doc-table th { background: var(--bg-soft); }
+.doc-table td code, .doc-section code.inline {
+  background: var(--bg-soft); padding: 1px 6px; border-radius: 5px;
+  font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+}
+.doc-note { display: flex; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 12px; }
+.doc-note.warn { background: var(--warn-soft); color: var(--warn); }
+@media (max-width: 640px) {
+  .doc-table { min-width: 560px; }
+  .doc-code { font-size: 11px; padding: 12px; }
+  .doc-section .card-body { padding: 16px 14px; }
+}
+
 /* ---------- 首页统计 ---------- */
 .stat-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
 .stat-card {

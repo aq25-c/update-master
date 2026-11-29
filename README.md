@@ -63,10 +63,13 @@ GET /api/v1/update/lib-4f1971-S1001
 
 - `appKey` 在软件页顶部点一下就能复制，形如 `lib-4f1971-S1001`
 - 默认返回**最高版本**；要指定版本加 `?version=1.1.0`
-- 只返回 `active` 的文件；`url` 是**预签名地址**，默认 2 小时有效（`PRESIGN_TTL_SEC` 可调）
+- 只返回 `active` 的文件
+- `url`：走服务端 `/api/v1/download/<token>`，先记一次下载再 302 到文件（本地库则直接流式返回）
+- `directUrl`：存储的预签名直链，不计下载次数，默认 2 小时有效（`PRESIGN_TTL_SEC` 可调）
 - 桶不需要开公共读，只要这把 AccessKey 有 `GetObject` 权限
 - 老客户端兼容：`GET /api/v1/config/{appKey}` 返回原配置结构，`downloadUrl` 同样换成预签名
 - 无需登录，按 IP 限流 120 次/分钟
+- **完整字段表、错误码、调用示例在后台左侧「接口说明」页**（只讲更新接口，可直接发给客户端开发）
 
 ## 上传（浏览器直传，桶保持私有）
 
@@ -96,6 +99,19 @@ GET /api/v1/update/lib-4f1971-S1001
 ```
 
 MinIO / 自建 S3 同理，允许来源填后台域名即可。
+
+### 新建 S3 库前，存储侧要有这些
+
+| 项目 | 要求 |
+|---|---|
+| 桶 | 保持**私有**，不要公共读/公共写，不需要绑静态网站域名 |
+| AccessKey 权限 | `s3:GetObject`、`s3:PutObject`、`s3:DeleteObject`、`s3:ListBucket`（限定该桶） |
+| CORS | 允许后台域名，方法 `GET/PUT/HEAD`，Header `*`，暴露 `ETag` |
+| Endpoint | OSS 用 `https://oss-cn-xxx.aliyuncs.com`；MinIO 用 `http(s)://host:port` |
+| Region | 与 Endpoint 地域一致；MinIO 随便填 `us-east-1` |
+| Path-Style | MinIO / 自建一般要开；云厂商一般关 |
+
+常见报错：`AccessDenied` 查 AK 权限和桶策略；`SignatureDoesNotMatch` 查 SecretKey 和 Region；上传报跨域查 CORS；`NoSuchBucket` 查桶名和 Endpoint 是否内网。
 
 ## 现在能做什么（P1 + P2）
 

@@ -55,6 +55,7 @@
       <button class="side-nav-item on" id="nav-home">首页</button>
       <button class="side-nav-item" id="nav-software">软件管理</button>
       <button class="side-nav-item" id="nav-storage">存储管理</button>
+      <button class="side-nav-item" id="nav-docs">接口说明</button>
     </div>
     <div class="side-foot">
       <div class="avatar" id="avatar">?</div>
@@ -224,6 +225,7 @@
           <label>公开访问地址（可选）</label>
           <input name="publicUrl" placeholder="https://cdn.example.com">
           <div class="hint">留空则由服务端签名下载，不需要公共读</div>
+          <button type="button" class="btn btn-sm" id="store-docs-link" style="margin-top:8px">S3 需要配置什么？</button>
         </div>
         <label style="display:flex; gap:8px; align-items:center; font-size:13px; color:var(--text-2)">
           <input type="checkbox" name="forcePathStyle" checked> 使用 Path-Style（MinIO、自建 S3 一般要开）
