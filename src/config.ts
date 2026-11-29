@@ -59,6 +59,8 @@ export const config = {
   defaultQuotaBytes: num("DEFAULT_QUOTA_BYTES", GIB),
   /** 单文件上限，默认 2GB */
   maxFileBytes: num("MAX_FILE_BYTES", 2 * GIB),
+  /** 预签名下载地址有效期（秒） */
+  presignTtlSec: num("PRESIGN_TTL_SEC", 7200),
   /** 上传预占有效期 */
   reservationTtlMs: num("RESERVATION_TTL_MIN", 30) * 60 * 1000,
 

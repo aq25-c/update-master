@@ -10,6 +10,7 @@ import { S3Client } from "./s3.ts";
 
 export type StorageRow = {
   id: number;
+  slug: string;
   owner_id: number | null;
   name: string;
   endpoint: string;
@@ -111,6 +112,24 @@ export function requireStorageAccess(id: number, userId: number, write: boolean)
   return row;
 }
 
+/** 库对外标识：appKey = `${slug}-${软件ID}` */
+function generateSlug(): string {
+  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+  for (let attempt = 0; attempt < 20; attempt++) {
+    let body = "";
+    for (let i = 0; i < 6; i++) body += alphabet[Math.floor(Math.random() * alphabet.length)];
+    const slug = `lib-${body}`;
+    const exists = db.prepare("SELECT 1 FROM storages WHERE slug = ?").get(slug);
+    if (!exists) return slug;
+  }
+  return `lib-${Date.now().toString(36)}`;
+}
+
+export function getStorageBySlug(slug: string): StorageRow | null {
+  const row = db.prepare("SELECT * FROM storages WHERE slug = ?").get(slug) as StorageRow | undefined;
+  return row ?? null;
+}
+
 export function createStorage(ownerId: number | null, input: StorageInput, isPublic = false): StorageRow {
   if (isPublic && ownerId !== null) throw forbidden("只有管理员能创建公共库");
   const name = input.name.trim();
@@ -124,11 +143,12 @@ export function createStorage(ownerId: number | null, input: StorageInput, isPub
   const info = db
     .prepare(
       `INSERT INTO storages
-       (owner_id, name, endpoint, region, bucket, access_key, secret_enc, secret_iv,
+       (slug, owner_id, name, endpoint, region, bucket, access_key, secret_enc, secret_iv,
         prefix, public_url, is_public, force_path_style, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
+      generateSlug(),
       ownerId,
       name,
       endpoint,
@@ -250,6 +270,8 @@ export function storageView(row: StorageRow, userId: number) {
   const usedBytes = Number(used?.used_bytes ?? 0);
   return {
     id: row.id,
+    slug: row.slug,
+    appKeyPrefix: row.slug,
     name: row.name,
     endpoint: row.endpoint,
     region: row.region,

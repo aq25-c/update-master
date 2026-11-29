@@ -36,6 +36,33 @@ function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+/** 复制文本：http 下 navigator.clipboard 不可用，退回 execCommand */
+async function copyText(text, okMessage = "已复制") {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      toast(okMessage, "ok");
+      return;
+    }
+  } catch {
+    /* 继续兜底 */
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.cssText = "position:fixed;left:-9999px;top:0";
+  document.body.appendChild(ta);
+  ta.select();
+  let done = false;
+  try {
+    done = document.execCommand("copy");
+  } catch {
+    done = false;
+  }
+  ta.remove();
+  if (done) toast(okMessage, "ok");
+  else window.prompt("复制失败，请手动复制：", text);
+}
+
 function fmtBytes(n) {
   const v = Number(n || 0);
   if (v <= 0) return "0 B";
@@ -290,6 +317,8 @@ function renderSkeleton() {
 async function loadSoftware(storageId) {
   const box = $("#software-body");
   if (!box) return;
+  const store = state.storages.find((s) => s.id === storageId);
+  if (!store) return;
   box.innerHTML = renderSkeleton();
   try {
     const data = await api(`/api/storages/${storageId}/software`);
@@ -301,18 +330,23 @@ async function loadSoftware(storageId) {
     }
     box.innerHTML = `
       <div class="table-wrap"><table>
-        <thead><tr><th>ID</th><th>名称</th><th>版本</th><th>配置地址</th></tr></thead>
+        <thead><tr><th>程序标识</th><th>名称</th><th>版本</th><th>配置</th><th></th></tr></thead>
         <tbody>${state.software
-          .map(
-            (s) => `<tr>
-              <td class="mono">${esc(s.id)}</td>
+          .map((s) => {
+            const appKey = `${store.slug}-${s.id}`;
+            return `<tr>
+              <td class="mono">${esc(appKey)}</td>
               <td>${esc(s.name)}</td>
               <td class="mono">${esc(s.version || "-")}</td>
               <td><span class="sub">${esc(s.configUrl || "-")}</span></td>
-            </tr>`,
-          )
+              <td><button class="btn btn-sm" data-copy="${esc(appKey)}">复制标识</button></td>
+            </tr>`;
+          })
           .join("")}</tbody>
       </table></div>`;
+    box.querySelectorAll("[data-copy]").forEach((btn) => {
+      btn.onclick = () => copyText(btn.dataset.copy, "程序标识已复制");
+    });
   } catch (err) {
     box.innerHTML = `<div class="empty"><div class="ico-big">${ICONS.alert}</div><p>${esc(err.message)}</p><button class="btn btn-sm" onclick="loadSoftware(${storageId})">重试</button></div>`;
   }

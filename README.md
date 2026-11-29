@@ -6,6 +6,34 @@
 - 前端原生 JS 单页，无构建步骤
 - 镜像：`ghcr.io/aq25-c/update-master:<版本>`
 
+## 客户端怎么拿更新（不需要公共读）
+
+桶保持**私有**，客户端不直连存储，只调一个接口：
+
+```
+GET /api/v1/update/lib-4f1971-S1001
+```
+
+```json
+{
+  "ok": true,
+  "software": { "id": "S1001", "name": "H8海报大师", "version": "3.2.1", "log": "修复打印偏移", "styleType": 0 },
+  "files": [
+    { "path": "bin/setup", "name": "setup.exe", "size": 248, "md5": "",
+      "selfExtracting": false, "active": true,
+      "url": "https://oss.../UPdate/S1001/bin/setup?X-Amz-Signature=..." }
+  ],
+  "serverTime": "2026-11-29T02:37:40.882Z",
+  "expiresIn": 7200
+}
+```
+
+- `appKey = 库标识-软件ID`（库标识在后台「程序标识」列，形如 `lib-4f1971`）
+- 只返回 `active` 的文件；`url` 是**预签名地址**，默认 2 小时有效（`PRESIGN_TTL_SEC` 可调）
+- 桶不需要开公共读，只要这把 AccessKey 有 `GetObject` 权限
+- 老客户端兼容：`GET /api/v1/config/{appKey}` 返回原配置结构，`downloadUrl` 同样换成预签名
+- 无需登录，按 IP 限流 120 次/分钟
+
 ## 现在能做什么（P1）
 
 - 开放注册、登录、Cookie 会话、管理员引导
@@ -74,6 +102,8 @@ docker compose up -d
 | GET | `/api/admin/users` | 用户列表（管理员） |
 | PATCH | `/api/admin/users/:id` | 停用 / 恢复（管理员） |
 | GET | `/api/admin/audit` | 审计日志（管理员） |
+| GET | `/api/v1/update/:appKey` | 客户端更新信息（公开） |
+| GET | `/api/v1/config/:appKey` | 老客户端兼容（公开） |
 | GET | `/healthz` | 健康检查 |
 
 ## 数据

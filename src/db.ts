@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const db = new DatabaseSync(config.dbFile);
 
@@ -38,6 +38,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
 CREATE TABLE IF NOT EXISTS storages (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug             TEXT NOT NULL DEFAULT '',
   owner_id         INTEGER REFERENCES users(id) ON DELETE CASCADE,
   name             TEXT NOT NULL,
   endpoint         TEXT NOT NULL,
@@ -120,9 +121,22 @@ export function migrate(): number {
   }
   if (from < SCHEMA_VERSION) {
     db.exec(SCHEMA);
+    ensureSlugColumn();
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
   return from;
+}
+
+/** v2：库增加对外标识 slug（appKey 的前半段） */
+function ensureSlugColumn(): void {
+  const cols = db.prepare("PRAGMA table_info(storages)").all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "slug")) {
+    db.exec("ALTER TABLE storages ADD COLUMN slug TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec(
+    "UPDATE storages SET slug = 'lib-' || lower(hex(randomblob(3))) WHERE slug IS NULL OR slug = ''",
+  );
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_storages_slug ON storages(slug)");
 }
 
 export function nowIso(): string {

@@ -26,7 +26,10 @@ export function startFakeS3(port = 0): Promise<FakeS3> {
     const key = decodeURIComponent(url.pathname.replace(/^\/[^/]+\//, ""));
     requests.push({ method: req.method ?? "", url: req.url ?? "", auth: String(req.headers.authorization ?? "") });
 
-    if (!req.headers.authorization?.startsWith("AWS4-HMAC-SHA256")) {
+    const signed =
+      req.headers.authorization?.startsWith("AWS4-HMAC-SHA256") ||
+      url.searchParams.has("X-Amz-Signature");
+    if (!signed) {
       res.statusCode = 403;
       res.end("<Error><Code>AccessDenied</Code><Message>missing sign</Message></Error>");
       return;

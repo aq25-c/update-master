@@ -29,6 +29,7 @@ import { ensureLegacyStorage } from "./store/storages.ts";
 import { registerAuthRoutes } from "./routes/auth.ts";
 import { registerStorageRoutes } from "./routes/storages.ts";
 import { registerAdminRoutes } from "./routes/admin.ts";
+import { registerPublicRoutes } from "./routes/public.ts";
 
 export const SERVER_VERSION = "0.1.0";
 
@@ -49,6 +50,7 @@ function buildRoutes(): Route[] {
   registerAuthRoutes(routes);
   registerStorageRoutes(routes);
   registerAdminRoutes(routes);
+  registerPublicRoutes(routes);
   routes.push({
     method: "GET",
     pattern: "/healthz",
