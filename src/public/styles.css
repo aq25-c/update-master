@@ -266,6 +266,17 @@ td .sub { display: block; color: var(--text-3); font-size: 11px; margin-top: 2px
 .menu button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; }
 .menu button:hover { background: var(--bg-soft); }
 
+/* ---------- 版本条 ---------- */
+.version-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.version-list { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0; flex: 1; }
+.version-chip {
+  border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-2);
+  border-radius: 999px; padding: 5px 12px; font-size: 12px; cursor: pointer;
+  white-space: nowrap; transition: .15s;
+}
+.version-chip:hover { border-color: var(--accent); color: var(--accent); }
+.version-chip.on { background: var(--accent); border-color: transparent; color: #fff; font-weight: 600; }
+
 /* ---------- 发布面板 ---------- */
 .dropzone {
   border: 1.5px dashed var(--border); border-radius: 12px; padding: 18px;

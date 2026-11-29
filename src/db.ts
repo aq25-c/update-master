@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const db = new DatabaseSync(config.dbFile);
 
@@ -95,6 +95,27 @@ CREATE TABLE IF NOT EXISTS software_index (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (storage_id, soft_id)
 );
+
+CREATE TABLE IF NOT EXISTS software (
+  id         TEXT PRIMARY KEY,
+  owner_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  storage_id INTEGER NOT NULL REFERENCES storages(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  app_key    TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_software_owner ON software(owner_id);
+
+CREATE TABLE IF NOT EXISTS software_versions (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  soft_id     TEXT NOT NULL REFERENCES software(id) ON DELETE CASCADE,
+  version     TEXT NOT NULL,
+  config_key  TEXT NOT NULL,
+  copied_from TEXT,
+  created_at  TEXT NOT NULL,
+  UNIQUE(soft_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_versions_soft ON software_versions(soft_id);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

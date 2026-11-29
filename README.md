@@ -1,10 +1,18 @@
 # 程序更新大师
 
-多用户软件发布平台：自己的 S3 库、公共库配额、客户端一个接口拿全部更新信息。
+多用户软件发布平台：软件 → 版本 → 文件，自己的 S3 库、公共库配额、客户端一个接口拿最新版。
 
 - Node 24 + TypeScript，**零第三方依赖**（`node:sqlite`、`node:crypto`、原生 `fetch`）
 - 前端原生 JS 单页，无构建步骤
 - 镜像：`ghcr.io/aq25-c/update-master:<版本>`
+
+## 数据模型：软件 → 版本 → 文件
+
+- 软件归属用户，创建时选一个库，之后不能换库
+- 每个软件有多个版本，**新版本必须大于当前最高版本**（1.0.0 → 1.1.0），不能降级
+- 新版本可以复制上一版本的**全部文件**（共享存储对象，不重复占空间），也可以从空版本开始
+- 删除版本或单个文件时，只有**没有其它版本引用**的对象才真正从存储删除；删除软件会清掉全部版本、配置和对象
+- S3 布局：`configs/{软件ID}/{版本}.json`、`UPdate/{软件ID}/{版本}/...`
 
 ## 客户端怎么拿更新（不需要公共读）
 
@@ -28,7 +36,8 @@ GET /api/v1/update/lib-4f1971-S1001
 }
 ```
 
-- `appKey = 库标识-软件ID`（库标识在后台「程序标识」列，形如 `lib-4f1971`）
+- `appKey` 在软件页顶部点一下就能复制，形如 `lib-4f1971-S1001`
+- 默认返回**最高版本**；要指定版本加 `?version=1.1.0`
 - 只返回 `active` 的文件；`url` 是**预签名地址**，默认 2 小时有效（`PRESIGN_TTL_SEC` 可调）
 - 桶不需要开公共读，只要这把 AccessKey 有 `GetObject` 权限
 - 老客户端兼容：`GET /api/v1/config/{appKey}` 返回原配置结构，`downloadUrl` 同样换成预签名
@@ -36,10 +45,12 @@ GET /api/v1/update/lib-4f1971-S1001
 
 ## 上传（浏览器直传，桶保持私有）
 
-1. 前端算 MD5（纯 JS，不依赖 https）→ `POST .../files/init` 申请预签名 PUT
+上传都发生在**某个版本**下面：
+
+1. 前端算 MD5（纯 JS，不依赖 https）→ `POST /api/software/:id/versions/:version/files/init` 申请预签名 PUT
 2. 服务端校验配额并**预占**，返回一次性上传地址
 3. 浏览器 `PUT` 直传到存储（最多 5 个文件并发，带进度）
-4. `POST .../files/complete`，服务端 `HEAD` 校验大小后记账、写配置
+4. `POST .../files/complete`，服务端 `HEAD` 校验大小后记账、写版本配置
 
 存储名规则：`时间戳_5位随机_MD5`，**不带后缀**；原始文件名单独保存。
 
@@ -67,7 +78,9 @@ MinIO / 自建 S3 同理，允许来源填后台域名即可。
 - 库管理：新建 / 编辑 / 删除自己的 S3 库，测试连接，设为默认
 - 公共库：管理员创建，所有人可用，按人分配配额（默认 1GB）
 - 密钥加密：SecretKey 用 AES-256-GCM 存储，接口只回掩码
-- 发布：新建程序、改版本/日志、上传（拖拽 / 多选 / 文件夹）、文件启停、自解压标记、删除
+- 软件：新建时选库；一个软件多个版本，版本只能向上
+- 版本：复制旧版本一键继承文件，或从空版本开始；可单独删除某个版本
+- 文件：拖拽 / 多选 / 文件夹上传、启停、自解压标记、删除（无引用才删对象）
 - 配额：上传预占 → 完成记账 → 删除回退 → 一键对账；私有库不限
 - 管理员：用户封禁/恢复、公共库按人分配配额（默认 + 单独）、审计日志
 - 审计：注册、登录、建库、改库、删库、发布、上传、删除、配额调整、封禁
@@ -128,11 +141,14 @@ docker compose up -d
 | POST | `/api/storages/:id/test` | 测试连接 |
 | POST | `/api/storages/:id/default` | 设为默认库 |
 | GET | `/api/storages/:id/software` | 读软件列表 |
-| POST | `/api/storages/:id/software` | 新建程序 |
-| GET/PATCH/DELETE | `/api/storages/:id/software/:softId` | 配置 / 改版本日志 / 删程序 |
-| POST | `.../software/:softId/files/init` | 申请预签名上传（配额预占） |
-| POST | `.../software/:softId/files/complete` | 上传完成，记账并写配置 |
-| PATCH/DELETE | `.../software/:softId/files/:index` | 启停 / 自解压 / 删文件 |
+| GET/POST | `/api/software` | 我的软件列表 / 新建软件（选库） |
+| GET/DELETE | `/api/software/:softId` | 软件详情（含版本）/ 删除软件 |
+| POST | `/api/software/:softId/versions` | 新建版本（可 copyFrom） |
+| DELETE | `/api/software/:softId/versions/:version` | 删除版本 |
+| GET/PATCH | `/api/software/:softId/versions/:version/config` | 版本配置 / 改日志 |
+| POST | `.../versions/:version/files/init` | 申请预签名上传（配额预占） |
+| POST | `.../versions/:version/files/complete` | 上传完成，记账并写配置 |
+| PATCH/DELETE | `.../versions/:version/files/:index` | 启停 / 自解压 / 删文件 |
 | POST | `/api/storages/:id/reconcile` | 对账 |
 | GET | `/api/admin/users` | 用户列表（管理员） |
 | PATCH | `/api/admin/users/:id` | 停用 / 恢复（管理员） |
