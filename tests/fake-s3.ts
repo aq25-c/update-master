@@ -15,7 +15,7 @@ export type FakeS3 = {
   close: () => Promise<void>;
 };
 
-export function startFakeS3(port = 0): Promise<FakeS3> {
+export function startFakeS3(port = 0, opts: { corsFails?: boolean } = {}): Promise<FakeS3> {
   const objects = new Map<string, Buffer>();
   const requests: Array<{ method: string; url: string; auth: string; md5: string }> = [];
   const cors: string[] = [];
@@ -53,6 +53,12 @@ export function startFakeS3(port = 0): Promise<FakeS3> {
 
     if (url.searchParams.has("cors")) {
       if (req.method === "PUT") {
+        if (opts.corsFails) {
+          res.statusCode = 403;
+          res.setHeader("Content-Type", "application/xml");
+          res.end("<Error><Code>AccessDenied</Code><Message>no PutBucketCors permission</Message></Error>");
+          return;
+        }
         cors.push(body.toString("utf8"));
         res.statusCode = 200;
         res.end();

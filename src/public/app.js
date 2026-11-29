@@ -50,7 +50,7 @@ function fmtBytes(n) {
   return `${(v / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-function toast(message, type = "info") {
+function toast(message, type = "info", ms) {
   const wrap = $("#toasts");
   const el = document.createElement("div");
   el.className = `toast ${type}`;
@@ -61,7 +61,7 @@ function toast(message, type = "info") {
     el.style.opacity = "0";
     el.style.transform = "translateY(6px)";
     setTimeout(() => el.remove(), 220);
-  }, type === "err" ? 5200 : 3200);
+  }, ms ?? (type === "err" ? 7000 : 3200));
 }
 
 async function api(path, options = {}) {
@@ -893,12 +893,43 @@ curl "${host}/api/v1/update/lib-a3f9k2-S1001?version=1.0.0"</pre>
     <section class="card doc-section" id="doc-s3">
       <div class="card-head"><div><div class="title">新建 S3 库要配置什么</div><div class="meta">桶不用开公共读，客户端只走上面那个接口</div></div></div>
       <div class="card-body">
+        <h4 style="margin:0 0 8px">阿里云 OSS 照着做</h4>
+        <ol style="margin:0 0 14px; padding-left:20px; color:var(--text-2); font-size:13px; line-height:1.9">
+          <li><b>建 Bucket</b>：控制台 → Bucket 列表 → 创建。读写权限选 <b>私有</b>，地域记下来（如 <code class="inline">oss-cn-hangzhou</code>）。</li>
+          <li><b>建 RAM 用户</b>：RAM 控制台 → 用户 → 创建，勾选「OpenAPI 调用访问」，保存 AccessKey ID / Secret。别用主账号 AK。</li>
+          <li><b>给这个用户授权</b>：RAM → 权限策略 → 创建策略 → 脚本编辑，粘贴下面的 JSON（把 <code class="inline">my-bucket</code> 和账号 ID 换成自己的）。</li>
+          <li><b>配 CORS</b>：Bucket → 左侧「内容安全」（部分版本叫「数据安全」）→「跨域设置」→ 创建规则；或者回本系统「存储管理 → CORS」一键写。</li>
+          <li><b>回后台建库</b>：Endpoint 填 <code class="inline">https://oss-cn-hangzhou.aliyuncs.com</code>，Region 填 <code class="inline">oss-cn-hangzhou</code>，Bucket 填桶名，Path-Style 关掉。</li>
+        </ol>
+        <pre class="doc-code">{
+  "Version": "1",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "oss:GetObject",
+        "oss:PutObject",
+        "oss:DeleteObject",
+        "oss:ListObjects",
+        "oss:PutBucketCors",
+        "oss:GetBucketCors"
+      ],
+      "Resource": [
+        "acs:oss:*:1234567890123456:my-bucket",
+        "acs:oss:*:1234567890123456:my-bucket/*"
+      ]
+    }
+  ]
+}</pre>
+        <p class="lead" style="margin:8px 0 18px">只发版不删文件的，可以去掉 <code class="inline">oss:DeleteObject</code>；但后台删文件/删版本会失败。账号 ID 在 RAM 控制台右上角头像里能看到。</p>
+
         <h4 style="margin:0 0 8px">1. 桶权限</h4>
         <ul style="margin:0 0 14px; padding-left:20px; color:var(--text-2); font-size:13px; line-height:1.9">
           <li>保持 <b>私有</b>：不要开公共读、公共写，也不要绑公开的静态网站域名。</li>
-          <li>AccessKey 需要这些权限（限定到这个桶即可）：
+          <li>AccessKey 需要这些权限（限定到这个桶即可）：S3 兼容存储在策略里写作
             <code class="inline">s3:GetObject</code>、<code class="inline">s3:PutObject</code>、
-            <code class="inline">s3:DeleteObject</code>、<code class="inline">s3:ListBucket</code>。</li>
+            <code class="inline">s3:DeleteObject</code>、<code class="inline">s3:ListBucket</code>；
+            <b>阿里云 OSS 在 RAM 里写作 <code class="inline">oss:GetObject</code> 这种前缀</b>，直接抄上面那段 JSON 即可。</li>
           <li>只发布、不删除的账号可以去掉 <code class="inline">DeleteObject</code>，但后台删文件会失败。</li>
         </ul>
 
@@ -935,6 +966,7 @@ curl "${host}/api/v1/update/lib-a3f9k2-S1001?version=1.0.0"</pre>
           <thead><tr><th>现象</th><th>多半是</th></tr></thead>
           <tbody>
             <tr><td>测试连接 403 / AccessDenied</td><td>AK 没权限，或桶策略拒绝；确认给了 ListBucket。</td></tr>
+            <tr><td>点 CORS 报 AccessDenied</td><td>阿里云 RAM 缺 <code>oss:PutBucketCors</code>（读规则还要 <code>oss:GetBucketCors</code>）。</td></tr>
             <tr><td>SignatureDoesNotMatch</td><td>SecretKey 填错，或 Region 与 Endpoint 地域不一致。</td></tr>
             <tr><td>上传报“跨域被拦截”</td><td>桶没配 CORS，或 AllowedOrigin 不是当前后台域名。</td></tr>
             <tr><td>上传 404 / NoSuchBucket</td><td>Bucket 名拼错，或 Endpoint 用了内网地址、服务端访问不到。</td></tr>
@@ -1083,7 +1115,7 @@ function renderStoragePage() {
         await api(`/api/storages/${b.dataset.cors}/cors`, { method: "POST", body: { origin } });
         toast("CORS 已写入桶", "ok");
       } catch (err) {
-        toast(err.message, "err");
+        toast(err.message || "自动设置 CORS 失败，需要手动设置", "err", 6000);
       }
       b.disabled = false;
     };

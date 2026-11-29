@@ -211,7 +211,12 @@ export function registerStorageRoutes(routes: Route[]): void {
         await store.putCors([origin]);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        throw badRequest(`写入 CORS 失败：${msg}（确认 AccessKey 有 s3:PutBucketCORS 权限）`, "CORS_FAILED");
+        const code = (err as { code?: string })?.code;
+        const reason = code ? `${code}` : msg;
+        throw badRequest(
+          `自动设置 CORS 失败，需要手动设置（${reason}）。请到存储控制台按「接口说明 → S3 配置」里的 XML 手工添加一次，或给 RAM 补上 PutBucketCors 权限。`,
+          "CORS_FAILED",
+        );
       }
       audit({
         actorId: user.id,
