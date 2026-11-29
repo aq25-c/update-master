@@ -5,6 +5,7 @@
 - Node 24 + TypeScript，**零第三方依赖**（`node:sqlite`、`node:crypto`、原生 `fetch`）
 - 前端原生 JS 单页，无构建步骤
 - 镜像：`ghcr.io/aq25-c/update-master:<版本>`
+- 镜像用 esbuild 打包成单个 `dist/server.js`（devDependency，运行时仍零依赖），**镜像里不含 `src/` 源码**
 
 ## 本地库（服务器磁盘）
 

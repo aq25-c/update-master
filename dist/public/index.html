@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>程序更新大师</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%234f46e5'/><text x='50' y='68' font-size='52' text-anchor='middle' fill='white' font-family='sans-serif'>U</text></svg>">
+</head>
+<body>
+
+<!-- 登录 / 注册 -->
+<section id="auth" class="auth">
+  <div class="auth-brand">
+    <div class="auth-logo"><span class="dot" data-icon="logo"></span> 程序更新大师</div>
+    <div>
+      <h1>把更新包<br>发出去，就这么简单</h1>
+      <p>软件为中心：一个软件多个版本，客户端一个接口拿最新版。</p>
+    </div>
+    <ul class="auth-points">
+      <li>自己的 S3 / OSS / MinIO，密钥加密保存</li>
+      <li>版本只增不减，复制版本一键继承文件</li>
+      <li>公共库按人分配空间，超额自动拦截</li>
+    </ul>
+  </div>
+  <div class="auth-panel">
+    <div class="auth-card">
+      <h2 id="auth-title">登录</h2>
+      <p class="sub" id="auth-sub">用你的账号继续</p>
+      <div class="tabs">
+        <button id="tab-login" class="on">登录</button>
+        <button id="tab-register">注册</button>
+      </div>
+      <form id="auth-form" autocomplete="on">
+        <div class="field">
+          <label for="username">用户名</label>
+          <input id="username" name="username" autocomplete="username" placeholder="3–20 位，字母数字或中文" required>
+        </div>
+        <div class="field">
+          <label for="password">密码</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="至少 8 位" required>
+        </div>
+        <button class="btn btn-primary btn-block" id="auth-submit" type="submit">登录</button>
+        <p class="hint" id="auth-error" style="color:var(--danger); margin-top:10px; display:none;"></p>
+      </form>
+    </div>
+  </div>
+</section>
+
+<!-- 主界面 -->
+<section id="app" class="app hidden">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><span class="logo" data-icon="logo"></span> 程序更新大师</div>
+    <div class="side-nav">
+      <button class="side-nav-item on" id="nav-home">首页</button>
+      <button class="side-nav-item" id="nav-software">软件管理</button>
+      <button class="side-nav-item" id="nav-storage">存储管理</button>
+      <button class="side-nav-item" id="nav-docs">接口说明</button>
+    </div>
+    <div class="side-foot">
+      <div class="avatar" id="avatar">?</div>
+      <div class="who"><b id="who-name">-</b><span id="who-role">-</span></div>
+      <button class="btn btn-ghost btn-sm" id="btn-menu">⋯</button>
+    </div>
+    <div class="menu hidden" id="user-menu">
+      <button id="menu-libs">库管理</button>
+      <button id="menu-theme">切换深色 / 浅色</button>
+      <button id="menu-users">用户管理</button>
+      <button id="menu-quotas">配额管理</button>
+      <button id="menu-audit">审计日志</button>
+      <button id="menu-logout" style="color:var(--danger)">退出登录</button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <div class="topbar">
+      <button class="btn btn-ghost btn-sm" id="btn-sidebar" style="display:none">☰</button>
+      <h2 id="page-title">我的软件</h2>
+      <div class="spacer"></div>
+      <span class="chip" id="quota-chip"><span class="dot"></span> 配额加载中</span>
+    </div>
+    <div class="content" id="content"></div>
+  </div>
+</section>
+
+<!-- 新建软件 -->
+<div class="overlay" id="soft-modal">
+  <div class="modal">
+    <header><h3>新建软件</h3><button class="x" data-close>✕</button></header>
+    <form id="soft-form">
+      <div class="body">
+        <div class="row2">
+          <div class="field"><label>软件名称</label><input name="name" required maxlength="60" placeholder="例如：H8海报大师"></div>
+          <div class="field"><label>初始版本号</label><input name="version" required maxlength="20" placeholder="例如：1.0.0"></div>
+        </div>
+        <div class="field">
+          <label>存放的库</label>
+          <select name="storageId" id="soft-storage" required></select>
+          <div class="hint">软件建好后不能换库；想分开存就先建库</div>
+        </div>
+        <div class="field"><label>描述（可选）</label><textarea name="desc" rows="2" maxlength="500"></textarea></div>
+        <div class="field"><label>这一版更新了什么（可选）</label><textarea name="log" rows="3" maxlength="5000"></textarea></div>
+        <div id="soft-error" class="hint" style="color:var(--danger); display:none;"></div>
+      </div>
+      <footer>
+        <button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="submit" class="btn btn-primary" id="soft-save">创建</button>
+      </footer>
+    </form>
+  </div>
+</div>
+
+<!-- 新建版本 -->
+<div class="overlay" id="version-modal">
+  <div class="modal">
+    <header><h3>新建版本</h3><button class="x" data-close>✕</button></header>
+    <form id="version-form">
+      <div class="body">
+        <div class="field">
+          <label>新版本号</label>
+          <input name="version" required maxlength="20" placeholder="必须大于当前最高版本">
+          <div class="hint" id="version-hint"></div>
+        </div>
+        <div class="field">
+          <label>这个版本存放在哪个库</label>
+          <select name="storageId" id="version-storage"></select>
+          <div class="hint">换库时必须全新上传，不能复制旧文件；旧版本文件仍可下载</div>
+        </div>
+        <div class="field">
+          <label>文件来源</label>
+          <select name="copyFrom">
+            <option value="">全新版本（空）</option>
+          </select>
+          <div class="hint" id="copy-hint">选一个旧版本会复制它的全部文件（共享存储对象，不重复占空间）</div>
+        </div>
+        <div class="field"><label>这一版更新了什么（可选）</label><textarea name="log" rows="3" maxlength="5000"></textarea></div>
+        <div id="version-error" class="hint" style="color:var(--danger); display:none;"></div>
+      </div>
+      <footer>
+        <button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="submit" class="btn btn-primary" id="version-save">创建版本</button>
+      </footer>
+    </form>
+  </div>
+</div>
+
+<!-- 授权用户 -->
+<div class="overlay" id="grant-modal">
+  <div class="modal">
+    <header><h3 id="grant-title">授权用户</h3><button class="x" data-close>✕</button></header>
+    <div class="body" id="grant-body"></div>
+    <footer><button class="btn btn-ghost" data-close>关闭</button></footer>
+  </div>
+</div>
+
+<!-- 库管理 -->
+<div class="overlay" id="libs-modal">
+  <div class="modal wide">
+    <header>
+      <h3>库管理</h3>
+      <button class="btn btn-sm btn-primary" id="libs-add" style="margin-left:auto; margin-right:10px">＋ 新建库</button>
+      <button class="x" data-close>✕</button>
+    </header>
+    <div class="body" id="libs-body"></div>
+    <footer><button class="btn btn-ghost" data-close>关闭</button></footer>
+  </div>
+</div>
+
+<!-- 库表单弹窗 -->
+<div class="overlay" id="store-modal">
+  <div class="modal">
+    <header><h3 id="store-modal-title">新建库</h3><button class="x" data-close>✕</button></header>
+    <form id="store-form">
+      <div class="body">
+        <div class="row2">
+          <div class="field">
+            <label>库名称</label>
+            <input name="name" placeholder="例如：我的阿里云 OSS" required maxlength="40">
+          </div>
+          <div class="field">
+            <label>库类型</label>
+            <select name="kind" id="store-kind">
+              <option value="s3">网络库（S3 兼容）</option>
+              <option value="local" id="store-kind-local">本地库（服务器磁盘）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field" id="store-local-row" style="display:none">
+          <label>本地库最大容量（GB）</label>
+          <input name="maxBytesGb" type="number" min="0.001" step="any" value="5">
+          <div class="hint">本地库存在服务器磁盘的 local/库标识/ 下，超过容量会拒绝上传</div>
+        </div>
+        <div id="store-s3-fields">
+        <div class="field">
+          <label>路径前缀（可选）</label>
+          <input name="prefix" placeholder="例如：updates">
+        </div>
+        <div class="field">
+          <label>Endpoint</label>
+          <input name="endpoint" placeholder="https://oss-cn-hangzhou.aliyuncs.com" required>
+          <div class="hint">S3 兼容地址，带 http:// 或 https://</div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>Region</label>
+            <input name="region" placeholder="us-east-1">
+          </div>
+          <div class="field">
+            <label>Bucket</label>
+            <input name="bucket" placeholder="my-bucket" required>
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>AccessKey</label>
+            <input name="accessKey" required autocomplete="off">
+          </div>
+          <div class="field">
+            <label>SecretKey</label>
+            <input name="secretKey" type="password" required autocomplete="new-password">
+            <div class="hint">加密保存，保存后不再显示</div>
+          </div>
+        </div>
+        <div class="field">
+          <label>公开访问地址（可选）</label>
+          <input name="publicUrl" placeholder="https://cdn.example.com">
+          <div class="hint">留空则由服务端签名下载，不需要公共读</div>
+          <button type="button" class="btn btn-sm" id="store-docs-link" style="margin-top:8px">S3 需要配置什么？</button>
+        </div>
+        <label style="display:flex; gap:8px; align-items:center; font-size:13px; color:var(--text-2)">
+          <input type="checkbox" name="forcePathStyle" checked> 使用 Path-Style（MinIO、自建 S3 一般要开）
+        </label>
+        </div>
+        <label id="store-public-row" style="display:none; gap:8px; align-items:center; font-size:13px; color:var(--text-2); margin-top:8px">
+          <input type="checkbox" name="isPublic"> 设为公共库（所有注册用户可用，按配额分配）
+        </label>
+        <div id="store-error" class="hint" style="color:var(--danger); display:none;"></div>
+      </div>
+      <footer>
+        <button type="button" class="btn btn-ghost" data-close>取消</button>
+        <button type="submit" class="btn btn-primary" id="store-save">保存</button>
+      </footer>
+    </form>
+  </div>
+</div>
+
+<!-- 通用确认 -->
+<div class="overlay" id="confirm-modal">
+  <div class="modal" style="max-width:420px">
+    <header><h3 id="confirm-title">确认</h3><button class="x" data-close>✕</button></header>
+    <div class="body"><p id="confirm-text" style="margin:6px 0 10px; color:var(--text-2)"></p></div>
+    <footer>
+      <button class="btn btn-ghost" data-close>取消</button>
+      <button class="btn btn-danger" id="confirm-yes">确认</button>
+    </footer>
+  </div>
+</div>
+
+<!-- 用户管理 -->
+<div class="overlay" id="users-modal">
+  <div class="modal wide">
+    <header><h3>用户管理</h3><button class="x" data-close>✕</button></header>
+    <div class="body" id="users-body"></div>
+    <footer><button class="btn btn-ghost" data-close>关闭</button></footer>
+  </div>
+</div>
+
+<!-- 配额管理 -->
+<div class="overlay" id="quota-modal">
+  <div class="modal wide">
+    <header><h3>配额管理</h3><button class="x" data-close>✕</button></header>
+    <div class="body" id="quota-body"></div>
+    <footer><button class="btn btn-ghost" data-close>关闭</button></footer>
+  </div>
+</div>
+
+<!-- 审计日志 -->
+<div class="overlay" id="audit-modal">
+  <div class="modal wide">
+    <header><h3>审计日志</h3><button class="x" data-close>✕</button></header>
+    <div class="body" id="audit-body"></div>
+    <footer>
+      <button class="btn btn-ghost" data-close>关闭</button>
+      <button class="btn btn-sm" id="audit-more">加载更多</button>
+    </footer>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<script src="/app.js"></script>
+</body>
+</html>
