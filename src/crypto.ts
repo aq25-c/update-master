@@ -4,6 +4,7 @@
  */
 import {
   createCipheriv,
+  createHmac,
   createDecipheriv,
   createHash,
   randomBytes,
@@ -67,6 +68,28 @@ export function decryptSecret(enc: string, iv: string, key: Buffer): string {
 }
 
 /** 只显示尾部 4 位 */
+/** 签发短令牌：base64url(json).hmac，用于下载计数跳转 */
+export function signPayload(payload: Record<string, unknown>, key: Buffer): string {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = createHmac("sha256", key).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+export function verifyPayload(token: string, key: Buffer): Record<string, unknown> | null {
+  const idx = token.lastIndexOf(".");
+  if (idx <= 0) return null;
+  const body = token.slice(0, idx);
+  const sig = token.slice(idx + 1);
+  const expect = createHmac("sha256", key).update(body).digest("base64url");
+  if (sig.length !== expect.length) return null;
+  try {
+    if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null;
+    return JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export function maskSecret(secret: string): string {
   if (!secret) return "";
   return secret.length <= 4 ? "****" : `****${secret.slice(-4)}`;

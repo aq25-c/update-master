@@ -102,11 +102,11 @@ describe("客户端更新接口（桶保持私有）", () => {
     assert.equal(file.path, "bin/setup");
     assert.equal(file.active, true);
     assert.equal(file.selfExtracting, false);
-    const url = new URL(file.url);
-    assert.equal(url.searchParams.get("X-Amz-Algorithm"), "AWS4-HMAC-SHA256");
-    assert.match(url.searchParams.get("X-Amz-Signature") ?? "", /^[0-9a-f]{64}$/);
-    assert.ok(url.pathname.includes("/apps/UPdate/S1001/bin/setup"), url.pathname);
-    assert.ok(!file.url.includes("publicUrl"));
+    assert.ok(file.url.includes("/api/v1/download/"), file.url);
+    const direct = new URL(file.directUrl);
+    assert.equal(direct.searchParams.get("X-Amz-Algorithm"), "AWS4-HMAC-SHA256");
+    assert.match(direct.searchParams.get("X-Amz-Signature") ?? "", /^[0-9a-f]{64}$/);
+    assert.ok(direct.pathname.includes("/apps/UPdate/S1001/bin/setup"), direct.pathname);
   });
 
   it("预签名地址真的能下载到文件（私桶语义）", async () => {
@@ -121,7 +121,8 @@ describe("客户端更新接口（桶保持私有）", () => {
     assert.equal(json.ok, true);
     assert.equal(json.config.files.length, 2);
     const inactive = json.config.files.find((f: { active: boolean }) => f.active === false);
-    assert.ok(inactive.downloadUrl.includes("X-Amz-Signature"));
+    assert.ok(inactive.downloadUrl.includes("/api/v1/download/"));
+    assert.ok(inactive.directUrl.includes("X-Amz-Signature"));
   });
 
   it("标识不存在 / 格式不对都返回 404，并提示格式", async () => {

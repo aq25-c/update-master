@@ -6,9 +6,11 @@
  * 桶保持私有：地址按请求现签。
  * 兼容：DB 里找不到软件时，回落到旧的 software-list.json / configs/{id}.json。
  */
-import { notFound, ok } from "../http.ts";
+import { clientIp, notFound, ok, raw } from "../http.ts";
 import type { Route } from "../http.ts";
 import { config } from "../config.ts";
+import { signPayload, verifyPayload } from "../crypto.ts";
+import { recordDownload } from "../store/stats.ts";
 import { getStorageBySlug, getStorageOrThrow, s3For } from "../store/storages.ts";
 import type { StorageRow } from "../store/storages.ts";
 import { getSoftwareByAppKey, listVersions, readVersionConfig } from "../store/software.ts";
@@ -112,8 +114,23 @@ function isActive(file: ConfigFile): boolean {
   return file.active !== false;
 }
 
-function publicFile(storage: StorageRow, file: ConfigFile) {
-  const client = s3For(storage);
+function baseUrl(ctx: { req: { headers: Record<string, string | string[] | undefined> } }): string {
+  if (config.publicUrl) return config.publicUrl;
+  const host = String(ctx.req.headers.host ?? "localhost");
+  const proto = String(ctx.req.headers["x-forwarded-proto"] ?? (config.secureCookie ? "https" : "http"));
+  return `${proto}://${host}`;
+}
+
+/** 下载先经过服务端计数，再 302 到预签名地址 */
+function downloadLink(ctx: any, appKey: string, version: string, file: ConfigFile): string {
+  const token = signPayload(
+    { k: appKey, v: version, f: file.fileName, s: Number(file.size ?? 0), e: Date.now() + 7 * 86400_000 },
+    config.masterKey,
+  );
+  return `${baseUrl(ctx)}/api/v1/download/${token}`;
+}
+
+function publicFile(ctx: any, storage: StorageRow, appKey: string, version: string, file: ConfigFile) {
   const key = file.storageKey || file.fileName || "";
   return {
     path: file.fileName ?? "",
@@ -122,7 +139,8 @@ function publicFile(storage: StorageRow, file: ConfigFile) {
     md5: file.md5 ?? "",
     selfExtracting: Boolean(file.selfExtracting),
     active: isActive(file),
-    url: client.presignGet(key, config.presignTtlSec),
+    url: downloadLink(ctx, appKey, version, file),
+    directUrl: s3For(storage).presignGet(key, config.presignTtlSec),
   };
 }
 
@@ -142,10 +160,41 @@ export function registerPublicRoutes(routes: Route[]): void {
           log: resolved.log,
           styleType: resolved.styleType,
         },
-        files: resolved.files.filter(isActive).map((f) => publicFile(resolved.storage, f)),
+        files: resolved.files.filter(isActive).map((f) => publicFile(ctx, resolved.storage, ctx.params.appKey, resolved.version, f)),
         serverTime: new Date().toISOString(),
         expiresIn: config.presignTtlSec,
       });
+    },
+  });
+
+  routes.push({
+    method: "GET",
+    pattern: "/api/v1/download/:token",
+    auth: "public",
+    limit: 600,
+    handler: async (ctx) => {
+      const payload = verifyPayload(ctx.params.token, config.masterKey);
+      if (!payload || typeof payload.e !== "number" || payload.e < Date.now()) {
+        throw notFound("下载地址已失效，请重新获取更新信息", "DOWNLOAD_EXPIRED");
+      }
+      const appKey = String(payload.k ?? "");
+      const version = String(payload.v ?? "");
+      const fileName = String(payload.f ?? "");
+      const resolved = await resolve(appKey, version);
+      const file = resolved.files.find((f) => f.fileName === fileName);
+      if (!file) throw notFound("文件不存在", "FILE_NOT_FOUND");
+
+      recordDownload({
+        softId: resolved.softwareId,
+        version: resolved.version,
+        fileName,
+        size: Number(file.size ?? 0),
+        ip: clientIp(ctx.req),
+      });
+
+      const key = file.storageKey || file.fileName || "";
+      const target = s3For(resolved.storage).presignGet(key, config.presignTtlSec);
+      return raw("", "text/plain; charset=utf-8", 302, { Location: target, "Cache-Control": "no-store" });
     },
   });
 
@@ -164,7 +213,7 @@ export function registerPublicRoutes(routes: Route[]): void {
           log: resolved.log,
           styleType: resolved.styleType,
           files: resolved.files.map((f) => {
-            const mapped = publicFile(resolved.storage, f);
+            const mapped = publicFile(ctx, resolved.storage, ctx.params.appKey, resolved.version, f);
             return { ...f, ...mapped, downloadUrl: mapped.url };
           }),
         },

@@ -8,6 +8,9 @@ const ICONS = {
   server: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>',
   box: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3.5 7.8v8.4L12 21l8.5-4.8V7.8L12 3Z"/><path d="m3.5 7.8 8.5 4.9 8.5-4.9M12 12.7V21"/></svg>',
   alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 2.8 20h18.4L12 3.5Z"/><path d="M12 9.5v4.6M12 17.3h.01"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5M4 19h16"/><path d="M8 19v-6M12 19V8M16 19v-9"/></svg>',
+  download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="m8 11 4 4 4-4"/><path d="M5 19h14"/></svg>',
+  disk: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>',
 };
 
 const icon = (name) => `<span class="i">${ICONS[name] || ""}</span>`;
@@ -30,7 +33,7 @@ const state = {
   quota: null,
   maxFileBytes: 2 * 1024 * 1024 * 1024,
   authMode: "login",
-  view: "software",
+  view: "home",
   editingStore: null,
 };
 
@@ -181,10 +184,10 @@ async function enterApp() {
   });
   await refreshSoftwareList();
   renderSidebar();
-  if (state.software.length) {
+  if (state.view === "software" && state.software.length) {
     await selectSoft(state.software[0].id);
   } else {
-    renderEmptyContent();
+    renderContent();
   }
 }
 
@@ -217,6 +220,7 @@ async function refreshSoftwareList() {
 }
 
 function renderSidebar() {
+  $("#nav-home")?.classList.toggle("on", state.view === "home");
   $("#nav-software")?.classList.toggle("on", state.view === "software");
   $("#nav-storage")?.classList.toggle("on", state.view === "storage");
   const list = $("#soft-list");
@@ -299,6 +303,7 @@ function renderEmptyContent() {
 }
 
 function renderContent() {
+  if (state.view === "home") { renderHome(); return; }
   if (state.view === "storage") { renderStoragePage(); return; }
   const soft = currentSoft();
   if (!soft) { renderEmptyContent(); return; }
@@ -770,6 +775,86 @@ async function deleteSoftware() {
   } catch (err) { toast(err.message, "err"); }
 }
 
+/* ---------------- 首页 ---------------- */
+async function renderHome() {
+  $("#page-title").textContent = "首页";
+  $("#content").innerHTML = `<div class="stat-cards">
+    ${[1, 2, 3, 4].map(() => `<div class="stat-card"><div class="skeleton"><i style="width:50%"></i><i style="width:70%"></i></div></div>`).join("")}
+  </div>`;
+  try {
+    const stats = await api("/api/stats");
+    state.stats = stats;
+    renderHomeView(stats);
+  } catch (err) {
+    $("#content").innerHTML = `<div class="card"><div class="empty"><div class="ico-big">${ICONS.alert}</div><p>${esc(err.message)}</p></div></div>`;
+  }
+}
+
+function renderHomeView(s) {
+  const quotaText = s.quotaBytes > 0 ? `${fmtBytes(s.usedBytes)} / ${fmtBytes(s.quotaBytes)}` : `${fmtBytes(s.usedBytes)} · 不限`;
+  const percent = s.quotaBytes > 0 ? Math.min(100, Math.round((s.usedBytes / s.quotaBytes) * 100)) : 0;
+  $("#quota-chip").innerHTML = `<span class="dot"></span> ${percent}% · ${quotaText}`;
+
+  const maxTrend = Math.max(1, ...s.trend.map((d) => d.count));
+  const maxBytes = Math.max(1, ...s.softwares.map((x) => x.bytes));
+
+  $("#content").innerHTML = `
+    <div class="stat-cards">
+      <div class="stat-card">
+        <div class="top"><span>软件数量</span><span class="i">${ICONS.box}</span></div>
+        <div class="num">${s.softwareCount}</div>
+        <div class="sub">共 ${s.versionCount} 个版本</div>
+      </div>
+      <div class="stat-card">
+        <div class="top"><span>7 天下载</span><span class="i">${ICONS.download}</span></div>
+        <div class="num">${s.download7d}</div>
+        <div class="sub">累计 ${s.downloadTotal} 次</div>
+      </div>
+      <div class="stat-card">
+        <div class="top"><span>占用空间</span><span class="i">${ICONS.disk}</span></div>
+        <div class="num">${fmtBytes(s.usedBytes)}</div>
+        <div class="sub">${s.quotaBytes > 0 ? `配额 ${fmtBytes(s.quotaBytes)}（${percent}%）` : "不限容量"}</div>
+        ${s.quotaBytes > 0 ? `<div class="mini-bar"><i style="width:${percent}%"></i></div>` : ""}
+      </div>
+      <div class="stat-card">
+        <div class="top"><span>文件数量</span><span class="i">${ICONS.chart}</span></div>
+        <div class="num">${s.fileCount}</div>
+        <div class="sub">分布在 ${s.versionCount} 个版本</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><div><div class="title" style="font-size:15px">最近 7 天下载</div><div class="meta">客户端通过更新接口下载会记一次</div></div></div>
+      <div class="card-body">
+        <div class="spark">
+          ${s.trend.map((d) => `<div class="col">
+            <span class="val">${d.count || ""}</span>
+            <div class="bar" style="height:${Math.max(3, (d.count / maxTrend) * 80)}%"></div>
+            <span class="lbl">${d.date.slice(5)}</span>
+          </div>`).join("")}
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-head"><div><div class="title" style="font-size:15px">软件占用</div><div class="meta">按占用空间排序，点一行进入发布</div></div></div>
+      ${s.softwares.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>软件</th><th>版本</th><th>文件</th><th>占用</th><th>下载</th></tr></thead>
+        <tbody>${s.softwares.map((x) => `<tr data-open="${esc(x.id)}" style="cursor:pointer">
+          <td>${esc(x.name)}<div class="sub">${esc(x.appKey)} · ${esc(x.storageName)}</div></td>
+          <td class="mono">${x.versionCount}</td>
+          <td class="mono">${x.fileCount}</td>
+          <td><div style="display:flex; align-items:center; gap:8px"><div class="mini-bar" style="width:90px"><i style="width:${Math.round((x.bytes / maxBytes) * 100)}%"></i></div><span class="mono" style="font-size:12px">${fmtBytes(x.bytes)}</span></div></td>
+          <td class="mono">${x.downloads}</td>
+        </tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty"><div class="ico-big">${ICONS.box}</div><p>还没有软件</p><button class="btn btn-primary" onclick="openSoftModal()">新建软件</button></div>`}
+    </div>`;
+
+  $$("#content [data-open]").forEach((tr) => {
+    tr.onclick = () => selectSoft(tr.dataset.open);
+  });
+}
+
 /* ---------------- 存储管理 ---------------- */
 function renderStoragePage() {
   $("#page-title").textContent = "存储管理";
@@ -1204,6 +1289,7 @@ function bind() {
   $("#libs-add").onclick = () => { closeOverlay("#libs-modal"); openStoreModal(); };
   $("#store-form").onsubmit = submitStore;
   $("#menu-libs").onclick = () => { $("#user-menu").classList.add("hidden"); state.view = "storage"; renderSidebar(); renderContent(); };
+  $("#nav-home").onclick = () => { state.view = "home"; renderSidebar(); renderContent(); };
   $("#nav-software").onclick = () => { state.view = "software"; renderSidebar(); renderContent(); };
   $("#nav-storage").onclick = () => { state.view = "storage"; renderSidebar(); renderContent(); };
   $("#menu-users").onclick = openUsers;

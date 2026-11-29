@@ -91,7 +91,7 @@ describe("软件 → 版本 → 文件", () => {
     const pub = await (await fetch(`${app.base}/api/v1/update/${appKey}`)).json();
     assert.equal(pub.software.version, "1.0.0");
     assert.equal(pub.files.length, 1);
-    assert.ok(pub.files[0].url.includes("X-Amz-Signature"));
+    assert.ok(pub.files[0].url.includes("/api/v1/download/"));
 
     const raw = await fetch(pub.files[0].url);
     assert.equal(await raw.text(), "binary-content");

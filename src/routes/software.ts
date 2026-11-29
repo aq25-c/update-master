@@ -35,6 +35,7 @@ import { addUsage, commit, formatBytes, quotaSummary, release, reserve, setUsage
 import { audit } from "../store/audit.ts";
 import { config } from "../config.ts";
 import { invalidateSoftwareCache } from "./public.ts";
+import { invalidateStats } from "../store/stats.ts";
 
 type Scoped = { userId: number; username: string; isOwner: boolean; soft: SoftwareRow; storage: StorageRow };
 
@@ -89,6 +90,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
 
       const result = await createSoftware(user.id, storage, { name, version, desc, log });
       invalidateSoftwareCache(storage.id);
+      invalidateStats(user.id);
       audit({
         actorId: user.id,
         actorName: user.username,
@@ -155,6 +157,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         }
       }
       const result = await deleteSoftware(soft);
+      invalidateStats(userId);
       for (const [storageId, bytes] of perStorage) {
         const store = getStorageOrThrow(storageId);
         if (bytes > 0) addUsage(storageId, userId, -bytes);
@@ -200,6 +203,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         storage: target,
       });
       invalidateSoftwareCache();
+      invalidateStats(userId);
       audit({
         actorId: userId,
         actorName: username,
@@ -226,6 +230,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const version = assertVersionFormat(ctx.params.version);
       const store = storageOfVersion(soft, version);
       const result = await deleteVersion(soft, version);
+      invalidateStats(userId);
       if (result.freedBytes > 0) addUsage(store.id, userId, -result.freedBytes);
       invalidateSoftwareCache();
       audit({
@@ -382,6 +387,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       };
       const { config: cfg, index } = await appendFile(store, soft.id, version, file);
       invalidateSoftwareCache();
+      invalidateStats(userId);
       audit({
         actorId: userId,
         actorName: username,
@@ -443,6 +449,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const store = storageOfVersion(soft, version);
       if (!canUse(store, userId)) throw forbidden("库已不可用", "STORAGE_REVOKED");
       const result = await removeFile(store, soft.id, version, Number(ctx.params.index));
+      invalidateStats(userId);
       if (result.objectDeleted) addUsage(store.id, userId, -Number(result.removed.size ?? 0));
       invalidateSoftwareCache();
       audit({
