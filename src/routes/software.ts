@@ -157,7 +157,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const result = await deleteSoftware(soft);
       for (const [storageId, bytes] of perStorage) {
         const store = getStorageOrThrow(storageId);
-        if (store.is_public === 1 && bytes > 0) addUsage(storageId, userId, -bytes);
+        if (bytes > 0) addUsage(storageId, userId, -bytes);
       }
       invalidateSoftwareCache();
       audit({
@@ -226,7 +226,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const version = assertVersionFormat(ctx.params.version);
       const store = storageOfVersion(soft, version);
       const result = await deleteVersion(soft, version);
-      if (store.is_public === 1 && result.freedBytes > 0) addUsage(store.id, userId, -result.freedBytes);
+      if (result.freedBytes > 0) addUsage(store.id, userId, -result.freedBytes);
       invalidateSoftwareCache();
       audit({
         actorId: userId,
@@ -271,7 +271,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         version,
         config: cfg,
         storage: { id: store.id, name: store.name, slug: store.slug, available: true },
-        quota: store.is_public === 1 ? quotaSummary(store.id, userId) : null,
+        quota: quotaSummary(store, userId),
         maxFileBytes: config.maxFileBytes,
       });
     },
@@ -326,7 +326,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const name = storedName(md5);
       const relPath = dir ? `${dir}/${name}` : name;
       const storageKey = objectKeyOf(soft.id, version, relPath);
-      const reservation = store.is_public === 1 ? reserve(userId, store.id, size) : null;
+      const reservation = reserve(userId, store, size);
 
       return ok({
         reservationId: reservation?.id ?? "",
@@ -367,10 +367,8 @@ export function registerSoftwareRoutes(routes: Route[]): void {
         if (reservationId) release(reservationId, userId);
         throw badRequest(`大小不一致：服务器看到 ${head.size} 字节，声明 ${size} 字节`, "SIZE_MISMATCH");
       }
-      if (store.is_public === 1) {
-        if (reservationId) commit(reservationId, userId);
-        else addUsage(store.id, userId, size);
-      }
+      if (reservationId) commit(reservationId, userId);
+      else addUsage(store.id, userId, size);
 
       const file: ConfigFile = {
         fileName,
@@ -396,7 +394,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       return ok({
         file,
         index,
-        quota: store.is_public === 1 ? quotaSummary(store.id, userId) : null,
+        quota: quotaSummary(store, userId),
         files: cfg.files.length,
       });
     },
@@ -445,7 +443,7 @@ export function registerSoftwareRoutes(routes: Route[]): void {
       const store = storageOfVersion(soft, version);
       if (!canUse(store, userId)) throw forbidden("库已不可用", "STORAGE_REVOKED");
       const result = await removeFile(store, soft.id, version, Number(ctx.params.index));
-      if (store.is_public === 1 && result.objectDeleted) addUsage(store.id, userId, -Number(result.removed.size ?? 0));
+      if (result.objectDeleted) addUsage(store.id, userId, -Number(result.removed.size ?? 0));
       invalidateSoftwareCache();
       audit({
         actorId: userId,

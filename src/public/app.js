@@ -776,7 +776,7 @@ function renderStoragePage() {
   $("#quota-chip").innerHTML = `<span class="dot"></span> 共 ${state.storages.length} 个库`;
   const rows = state.storages.map((s) => {
     const access = s.access === "owner" ? "我的" : s.access === "granted" ? "已授权" : s.isPublic ? "公共" : "-";
-    const canManage = s.access === "owner";
+    const canManage = s.access === "owner" || (s.isPublic && state.user?.role === "owner");
     return `<tr>
       <td>${esc(s.name)}<div class="sub">${esc(s.slug)}</div></td>
       <td>${esc(s.bucket)}</td>
@@ -843,27 +843,45 @@ async function openGrants(store) {
   openOverlay("#grant-modal");
   try {
     const data = await api(`/api/admin/storages/${store.id}/grants`);
+    const gb = (bytes) => (bytes === null || bytes === undefined ? "" : (bytes / 1024 / 1024 / 1024).toFixed(2));
     body.innerHTML = `
-      <p class="hint" style="margin-top:0">勾选后该用户可以在「新建软件 / 新建版本」里选择这个库。取消授权后，用这个库的软件不能发新版本，已上传的文件仍可下载。</p>
+      <p class="hint" style="margin-top:0">勾选后该用户可以使用这个库；配额留空表示不限。取消授权后，用这个库的软件不能发新版本，已上传的文件仍可下载。</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>用户</th><th>状态</th><th>授权</th></tr></thead>
+        <thead><tr><th>用户</th><th>已用</th><th>配额（GB）</th><th>授权</th></tr></thead>
         <tbody>${data.users.map((u) => `<tr>
           <td>${esc(u.username)}</td>
-          <td>${u.status === "active" ? "正常" : "已停用"}</td>
+          <td class="mono">${fmtBytes(u.usedBytes || 0)}</td>
+          <td><input type="number" min="0" step="0.5" placeholder="不限" value="${gb(u.quotaBytes)}" data-grant-quota="${u.userId}" ${u.granted ? "" : "disabled"} style="width:96px; padding:4px 8px; border:1px solid var(--border); border-radius:8px; background:var(--bg-elev)"></td>
           <td><input type="checkbox" data-grant-user="${u.userId}" ${u.granted ? "checked" : ""}></td>
         </tr>`).join("")}</tbody></table></div>`;
+    const sendGrant = async (userId, granted, quotaInput) => {
+      const raw = quotaInput.value.trim();
+      const body = { userId, granted };
+      if (raw !== "") body.quotaBytes = Math.round(Number(raw) * 1024 * 1024 * 1024);
+      await api(`/api/admin/storages/${store.id}/grants`, { method: "POST", body });
+    };
     body.querySelectorAll("[data-grant-user]").forEach((cb) => {
+      const userId = Number(cb.dataset.grantUser);
+      const quotaInput = body.querySelector(`[data-grant-quota="${userId}"]`);
       cb.onchange = async () => {
+        quotaInput.disabled = !cb.checked;
         try {
-          await api(`/api/admin/storages/${store.id}/grants`, {
-            method: "POST",
-            body: { userId: Number(cb.dataset.grantUser), granted: cb.checked },
-          });
+          await sendGrant(userId, cb.checked, quotaInput);
           toast(cb.checked ? "已授权" : "已取消授权", "ok");
           const me = await api("/api/me");
           state.storages = me.storages || [];
         } catch (err) {
           cb.checked = !cb.checked;
+          quotaInput.disabled = !cb.checked;
+          toast(err.message, "err");
+        }
+      };
+      quotaInput.onchange = async () => {
+        if (!cb.checked) return;
+        try {
+          await sendGrant(userId, true, quotaInput);
+          toast("配额已更新", "ok");
+        } catch (err) {
           toast(err.message, "err");
         }
       };

@@ -7,6 +7,7 @@ import { config } from "../config.ts";
 import { decryptSecret, encryptSecret, maskSecret } from "../crypto.ts";
 import { badRequest, conflict, forbidden, notFound } from "../http.ts";
 import { S3Client } from "./s3.ts";
+import { quotaSummary } from "./quota.ts";
 
 export type StorageRow = {
   id: number;
@@ -111,29 +112,38 @@ export function canUse(row: StorageRow, userId: number): boolean {
 }
 
 /** 管理员把自己的私有库（或公共库）授权给指定用户 */
-export function grantStorage(storageId: number, userId: number, grantedBy: number): void {
+export function grantStorage(
+  storageId: number,
+  userId: number,
+  grantedBy: number,
+  quotaBytes: number | null = null,
+): void {
   const row = getStorageOrThrow(storageId);
   if (row.is_public === 0 && row.owner_id !== grantedBy) {
     throw forbidden("只能授权自己的库", "NOT_STORAGE_OWNER");
   }
   db.prepare(
-    `INSERT INTO storage_grants (storage_id, user_id, granted_by, created_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT(storage_id, user_id) DO NOTHING`,
-  ).run(storageId, userId, grantedBy, nowIso());
+    `INSERT INTO storage_grants (storage_id, user_id, granted_by, quota_bytes, created_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(storage_id, user_id) DO UPDATE SET quota_bytes = excluded.quota_bytes`,
+  ).run(storageId, userId, grantedBy, quotaBytes, nowIso());
 }
 
 export function revokeStorageGrant(storageId: number, userId: number): void {
   db.prepare("DELETE FROM storage_grants WHERE storage_id = ? AND user_id = ?").run(storageId, userId);
 }
 
-export function listGrants(storageId: number): Array<{ userId: number; username: string; createdAt: string }> {
+export function listGrants(
+  storageId: number,
+): Array<{ userId: number; username: string; quotaBytes: number | null; usedBytes: number; createdAt: string }> {
   return db
     .prepare(
-      `SELECT g.user_id AS userId, u.username, g.created_at AS createdAt
+      `SELECT g.user_id AS userId, u.username, g.quota_bytes AS quotaBytes,
+              COALESCE((SELECT used_bytes FROM usage WHERE storage_id = g.storage_id AND user_id = g.user_id), 0) AS usedBytes,
+              g.created_at AS createdAt
        FROM storage_grants g JOIN users u ON u.id = g.user_id
        WHERE g.storage_id = ? ORDER BY u.id`,
     )
-    .all(storageId) as Array<{ userId: number; username: string; createdAt: string }>;
+    .all(storageId) as Array<{ userId: number; username: string; quotaBytes: number | null; usedBytes: number; createdAt: string }>;
 }
 
 export function storageAccess(userId: number, row: StorageRow): "owner" | "public" | "granted" | "none" {
@@ -304,12 +314,8 @@ export function s3For(row: StorageRow): S3Client {
 }
 
 export function storageView(row: StorageRow, userId: number) {
+  const q = quotaSummary(row, userId);
   const isPublic = row.is_public === 1;
-  const quotaBytes = isPublic ? quotaFor(row.id, userId) : 0;
-  const used = db
-    .prepare("SELECT used_bytes FROM usage WHERE storage_id = ? AND user_id = ?")
-    .get(row.id, userId) as { used_bytes: number } | undefined;
-  const usedBytes = Number(used?.used_bytes ?? 0);
   return {
     id: row.id,
     slug: row.slug,
@@ -328,10 +334,10 @@ export function storageView(row: StorageRow, userId: number) {
     ownerId: row.owner_id,
     createdAt: row.created_at,
     quota: {
-      quotaBytes,
-      usedBytes,
-      percent: quotaBytes > 0 ? Math.min(100, Math.round((usedBytes / quotaBytes) * 100)) : 0,
-      unlimited: !isPublic,
+      quotaBytes: q.quotaBytes,
+      usedBytes: q.usedBytes,
+      percent: q.percent,
+      unlimited: q.unlimited,
     },
   };
 }

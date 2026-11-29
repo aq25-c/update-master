@@ -1,21 +1,32 @@
 /**
  * 配额：预占 → 记账 → 对账。
- * 余量 = 配额 − 已用 − 未过期预占；并发上传不会超卖。
+ *
+ * 规则：
+ *   - 公共库：按 quotas 表（默认 + 用户单独）
+ *   - 自己的私有库：不限
+ *   - 被授权的私有库：按 storage_grants.quota_bytes（NULL = 不限）
  */
 import { db, nowIso, withTx } from "../db.ts";
 import { config } from "../config.ts";
 import { badRequest, forbidden } from "../http.ts";
 import { randomToken } from "../crypto.ts";
+import type { StorageRow } from "./storages.ts";
 
-export function quotaForBytes(storageId: number, userId: number): number {
-  const own = db
-    .prepare("SELECT quota_bytes FROM quotas WHERE storage_id = ? AND user_id = ?")
-    .get(storageId, userId) as { quota_bytes: number } | undefined;
-  if (own) return Number(own.quota_bytes);
-  const def = db
-    .prepare("SELECT quota_bytes FROM quotas WHERE storage_id = ? AND user_id = 0")
-    .get(storageId) as { quota_bytes: number } | undefined;
-  return Number(def?.quota_bytes ?? config.defaultQuotaBytes);
+export type QuotaInfo = {
+  quotaBytes: number;
+  usedBytes: number;
+  reservedBytes: number;
+  remainingBytes: number;
+  percent: number;
+  unlimited: boolean;
+};
+
+function grantQuotaOf(storageId: number, userId: number): { found: boolean; quota: number | null } {
+  const row = db
+    .prepare("SELECT quota_bytes FROM storage_grants WHERE storage_id = ? AND user_id = ?")
+    .get(storageId, userId) as { quota_bytes: number | null } | undefined;
+  if (!row) return { found: false, quota: null };
+  return { found: true, quota: row.quota_bytes === null ? null : Number(row.quota_bytes) };
 }
 
 export function usedBytes(storageId: number, userId: number): number {
@@ -35,28 +46,61 @@ export function reservedBytes(storageId: number, userId: number): number {
   return Number(row.n ?? 0);
 }
 
-export function quotaSummary(storageId: number, userId: number) {
-  const quotaBytes = quotaForBytes(storageId, userId);
-  const used = usedBytes(storageId, userId);
-  const reserved = reservedBytes(storageId, userId);
-  const remaining = Math.max(0, quotaBytes - used - reserved);
+/** 计算这个用户在这个库上的配额；unlimited 为 true 时忽略数值 */
+export function quotaSummary(storage: StorageRow, userId: number): QuotaInfo {
+  const used = usedBytes(storage.id, userId);
+  const reserved = reservedBytes(storage.id, userId);
+
+  let quota: number | null;
+  if (storage.owner_id === userId) {
+    quota = null;
+  } else if (storage.is_public === 1) {
+    const own = db
+      .prepare("SELECT quota_bytes FROM quotas WHERE storage_id = ? AND user_id = ?")
+      .get(storage.id, userId) as { quota_bytes: number } | undefined;
+    const def = db
+      .prepare("SELECT quota_bytes FROM quotas WHERE storage_id = ? AND user_id = 0")
+      .get(storage.id) as { quota_bytes: number } | undefined;
+    quota = Number(own?.quota_bytes ?? def?.quota_bytes ?? config.defaultQuotaBytes);
+  } else {
+    const grant = grantQuotaOf(storage.id, userId);
+    quota = grant.found ? grant.quota : 0;
+  }
+
+  if (quota === null) {
+    return {
+      quotaBytes: 0,
+      usedBytes: used,
+      reservedBytes: reserved,
+      remainingBytes: Number.MAX_SAFE_INTEGER,
+      percent: 0,
+      unlimited: true,
+    };
+  }
+  const quotaBytes = Number(quota);
   return {
     quotaBytes,
     usedBytes: used,
     reservedBytes: reserved,
-    remainingBytes: remaining,
+    remainingBytes: Math.max(0, quotaBytes - used - reserved),
     percent: quotaBytes > 0 ? Math.min(100, Math.round((used / quotaBytes) * 100)) : 0,
+    unlimited: false,
   };
 }
 
-/** 预占：超配额直接拒绝，并说清剩余和本次需要 */
-export function reserve(userId: number, storageId: number, bytes: number): { id: string; expiresAt: string } {
+/** 预占：超额直接拒绝；不限容量的库不需要预占，返回 null */
+export function reserve(
+  userId: number,
+  storage: StorageRow,
+  bytes: number,
+): { id: string; expiresAt: string } | null {
   if (!Number.isFinite(bytes) || bytes <= 0) throw badRequest("文件大小不合法");
   if (bytes > config.maxFileBytes) {
     throw badRequest(`单个文件最大 ${(config.maxFileBytes / 1024 / 1024 / 1024).toFixed(1)}GB`);
   }
   return withTx(() => {
-    const summary = quotaSummary(storageId, userId);
+    const summary = quotaSummary(storage, userId);
+    if (summary.unlimited) return null;
     if (bytes > summary.remainingBytes) {
       throw forbidden(
         `空间不足：剩余 ${formatBytes(summary.remainingBytes)}，本次需要 ${formatBytes(bytes)}`,
@@ -67,7 +111,7 @@ export function reserve(userId: number, storageId: number, bytes: number): { id:
     const expiresAt = new Date(Date.now() + config.reservationTtlMs).toISOString();
     db.prepare(
       "INSERT INTO upload_reservations (id, user_id, storage_id, bytes, expires_at) VALUES (?, ?, ?, ?, ?)",
-    ).run(id, userId, storageId, bytes, expiresAt);
+    ).run(id, userId, storage.id, bytes, expiresAt);
     return { id, expiresAt };
   });
 }
@@ -78,7 +122,7 @@ export function commit(reservationId: string, userId: number): { storageId: numb
     const row = db
       .prepare("SELECT * FROM upload_reservations WHERE id = ? AND user_id = ?")
       .get(reservationId, userId) as
-      | { id: string; storage_id: number; bytes: number; expires_at: string }
+      | { id: string; storage_id: number; bytes: number }
       | undefined;
     if (!row) throw badRequest("预占记录不存在或已失效", "RESERVATION_NOT_FOUND");
     db.prepare("DELETE FROM upload_reservations WHERE id = ?").run(reservationId);

@@ -89,7 +89,11 @@ export function registerStorageRoutes(routes: Route[]): void {
       const user = requireUser(ctx);
       const id = Number(ctx.params.id);
       const row = getStorageOrThrow(id);
-      requireStorageAccess(id, user.id, true);
+      if (row.is_public === 1) {
+        if (user.role !== "owner") throw forbidden("公共库配置只有管理员能修改", "STORAGE_READONLY");
+      } else {
+        requireStorageAccess(id, user.id, true);
+      }
       const updated = updateStorage(id, inputFromBody(ctx.body, true));
       audit({
         actorId: user.id,

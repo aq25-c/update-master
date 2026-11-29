@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "./config.ts";
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const db = new DatabaseSync(config.dbFile);
 
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS storage_grants (
   storage_id INTEGER NOT NULL REFERENCES storages(id) ON DELETE CASCADE,
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   granted_by INTEGER,
+  quota_bytes INTEGER,
   created_at TEXT NOT NULL,
   PRIMARY KEY (storage_id, user_id)
 );
@@ -155,6 +156,7 @@ export function migrate(): number {
     ensureSlugColumn();
     ensureSoftwareOwnerColumn();
     ensureVersionStorageColumn();
+    ensureGrantQuotaColumn();
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
   return from;
@@ -187,6 +189,14 @@ function ensureVersionStorageColumn(): void {
     db.exec("ALTER TABLE software_versions ADD COLUMN storage_id INTEGER REFERENCES storages(id)");
   }
   db.exec("UPDATE software_versions SET storage_id = (SELECT storage_id FROM software WHERE software.id = software_versions.soft_id) WHERE storage_id IS NULL");
+}
+
+/** v6：授权可以单独设配额（NULL = 不限） */
+function ensureGrantQuotaColumn(): void {
+  const cols = db.prepare("PRAGMA table_info(storage_grants)").all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "quota_bytes")) {
+    db.exec("ALTER TABLE storage_grants ADD COLUMN quota_bytes INTEGER");
+  }
 }
 
 export function nowIso(): string {

@@ -167,7 +167,8 @@ export function registerAdminRoutes(routes: Route[]): void {
       if (storage.is_public === 0 && storage.owner_id !== owner.id) {
         throw badRequest("只能查看自己库的授权");
       }
-      const granted = new Set(listGrants(storage.id).map((g) => g.userId));
+      const grantRows = listGrants(storage.id);
+      const granted = new Map(grantRows.map((g) => [g.userId, g]));
       const users = db
         .prepare("SELECT id, username, role, status FROM users WHERE role = 'user' ORDER BY id")
         .all() as Array<{ id: number; username: string; status: string }>;
@@ -178,6 +179,8 @@ export function registerAdminRoutes(routes: Route[]): void {
           username: u.username,
           status: u.status,
           granted: granted.has(u.id),
+          quotaBytes: granted.get(u.id)?.quotaBytes ?? null,
+          usedBytes: granted.get(u.id)?.usedBytes ?? 0,
         })),
       });
     },
@@ -194,7 +197,11 @@ export function registerAdminRoutes(routes: Route[]): void {
       const granted = ctx.body.granted === true || ctx.body.granted === "true";
       const target = findById(userId);
       if (!target) throw badRequest("用户不存在");
-      if (granted) grantStorage(storage.id, userId, owner.id);
+      let quotaBytes: number | null = null;
+      if (ctx.body.quotaBytes !== undefined && ctx.body.quotaBytes !== null && ctx.body.quotaBytes !== "") {
+        quotaBytes = bodyInt(ctx.body, "quotaBytes", { min: 0 });
+      }
+      if (granted) grantStorage(storage.id, userId, owner.id, quotaBytes);
       else revokeStorageGrant(storage.id, userId);
       audit({
         actorId: owner.id,
